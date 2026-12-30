@@ -9,6 +9,7 @@ import android.os.Process;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Reads how long each app was on screen from the log Android already keeps. Nothing is stored or
@@ -107,6 +108,12 @@ class Usage {
         AppTime time = today.get(app);
         if (time == null) today.put(app, time = new AppTime());
         return time;
+    }
+
+    long total(Set<String> packages) {
+        long total = 0;
+        for (String app : packages) if (today.containsKey(app)) total += today.get(app).millis;
+        return total;
     }
 
     static String format(long millis) {

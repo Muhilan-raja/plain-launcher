@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 
@@ -21,12 +22,15 @@ class ClockView extends View {
     }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint letters = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final PathMeasure measure = new PathMeasure();
     private final Path partial = new Path();
     private final float fullHeight, stroke;
     private float digitHeight;
     private final boolean centred;
     private String time = "", previous = "";
+    /** AM or PM, or empty. */
+    private String suffix = "";
     private float progress = 1;
     private ValueAnimator animator;
 
@@ -38,6 +42,15 @@ class ClockView extends View {
         paint.setColor(colour);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    void setSuffix(String text, Typeface font) {
+        if (text.equals(suffix)) return;
+        suffix = text;
+        letters.setTypeface(font);
+        letters.setColor(paint.getColor());
+        letters.setTextSize(24);
+        invalidate();
     }
 
     void setTime(String text, boolean animate) {
@@ -84,9 +97,11 @@ class ClockView extends View {
     protected void onDraw(Canvas canvas) {
         float scale = digitHeight / HEIGHT;
         float line = stroke / scale;
-        float gap = line + 11;
+        float gap = line + 13;
         float total = -gap;
         for (int i = 0; i < time.length(); i++) total += width(time.charAt(i), line) + gap;
+
+        if (!suffix.isEmpty()) total += 14 + letters.measureText(suffix);
 
         // Shrink to fit narrow screens.
         float fit = Math.min(1, getWidth() / ((total + line) * scale));
@@ -116,6 +131,7 @@ class ClockView extends View {
             }
             canvas.translate(width(c, line) + gap, 0);
         }
+        if (!suffix.isEmpty()) canvas.drawText(suffix, 14 - gap, HEIGHT + line / 2, letters);
         canvas.restore();
     }
 

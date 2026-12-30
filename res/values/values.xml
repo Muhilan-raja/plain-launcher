@@ -12,9 +12,11 @@
         <item name="android:colorAccent">#FF000000</item>
     </style>
     <style name="DialogDark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_dark</item>
         <item name="android:colorAccent">#FFFFFFFF</item>
     </style>
     <style name="DialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_light</item>
         <item name="android:colorAccent">#FF000000</item>
     </style>
 </resources>

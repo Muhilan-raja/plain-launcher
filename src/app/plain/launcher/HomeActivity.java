@@ -1,12 +1,12 @@
 package app.plain.launcher;
 
 import android.animation.AnimatorInflater;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.app.AlertDialog;
-import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -15,6 +15,7 @@ import android.content.SharedPreferences;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -22,18 +23,16 @@ import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Insets;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.Typeface;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.AlarmClock;
 import android.provider.MediaStore;
@@ -60,7 +59,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -68,44 +66,42 @@ import java.text.Collator;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** The whole launcher: a home screen, a searchable list of every app, and settings. */
+/** Home, favourite contacts, the app list and settings all live in this one window. */
 public class HomeActivity extends Activity {
 
-    private static final int MAX_FAVOURITES = 6;
+    static final int MAX_FAVOURITES = 6;
     private static final int GRID_COLUMNS = 3;
-    private static final int HOME_MARGIN = 24;
+    private static final int MARGIN = 23;
+    private static final int SHORT_ROW = 64;
+
+    static final int HOME = 0, CONTACTS = 1, DRAWER = 2, SETTINGS = 3;
+    static final int ASK_NOTIFICATIONS = 0, ASK_CONTACTS = 1, PICK_CONTACT = 10;
 
     // Choices offered in settings. The saved value is the position in the list.
-    private static final String[] THEMES = {"Black", "Dark grey", "Light", "Wallpaper"};
-    private static final int LIGHT_THEME = 2, WALLPAPER_THEME = 3;
-    private static final String[] LAYOUTS = {"Icon grid", "Icon row", "Text"};
-    private static final int GRID = 0, ROW = 1;
-    private static final String[] ICON_STYLES = {"Line tiles", "Colour", "Greyscale"};
-    private static final int LINE = 0, GREYSCALE = 2;
-    private static final String[] TILE_COLOURS = {"Dark", "White"};
-    private static final int[] TILE_SIZES = {80, 94, 108};
-    private static final String[] SIZES = {"Small", "Medium", "Large"};
-    private static final int[] TEXT_SIZES = {20, 25, 30};
-    private static final int[] ICON_SIZES = {44, 54, 64};
-    private static final int[] CLOCK_SIZES = {64, 88, 108};
-    private static final int[] CLOCK_STROKES = {3, 7, 11};
-    private static final String[] CLOCK_STYLES = {"Thin", "Regular", "Bold", "Hidden"};
-    private static final int CLOCK_HIDDEN = 3;
-    private static final String[] HOURS = {"Same as phone", "12-hour", "24-hour"};
-    private static final String[] ALIGNMENTS = {"Left", "Centre"};
+    static final String[] LAYOUTS = {"Icon grid", "Icon row", "Text"};
+    static final int GRID = 0, ROW = 1;
+    static final String[] ICON_STYLES = {"Line", "Colour", "Greyscale"};
+    static final int LINE = 0, GREYSCALE = 2;
+    static final String[] TILE_COLOURS = {"Dark", "White"};
+    static final String[] SIZES = {"Small", "Medium", "Large"};
+    private static final int[] CLOCK_STROKES = {2, 4, 8};
+    static final String[] CLOCK_STYLES = {"Thin", "Regular", "Bold", "Hidden"};
+    static final int CLOCK_HIDDEN = 3;
+    static final String[] HOURS = {"Same as phone", "12-hour", "24-hour"};
+    static final String[] ALIGNMENTS = {"Left", "Centre"};
+    static final String[] POSITIONS = {"Higher", "Middle", "Lower"};
 
     /** Our own line drawings, and the words in an app's package name that select each one. */
-    private static final Object[][] LINE_ICONS = {
+    static final Object[][] LINE_ICONS = {
             {"Phone", R.drawable.line_phone, "dialer|incallui|\\.phone$"},
             {"Messages", R.drawable.line_messages, "messaging|\\.mms|\\.sms"},
             {"Camera", R.drawable.line_camera, "camera"},
@@ -127,17 +123,19 @@ public class HomeActivity extends Activity {
             {"Search", R.drawable.line_search, "searchbox"},
             {"Launcher settings", R.drawable.line_launcher, "^app\\.plain\\.launcher$"},
     };
-    private static final String LETTER = "Letter";
+    static final String LETTER = "Letter";
     static {
         for (Object[] icon : LINE_ICONS) icon[2] = Pattern.compile((String) icon[2]);
     }
 
-    private static class App {
+    static class App {
         final LauncherActivityInfo info;
         final ComponentName component;
         final String key;
         final String originalName;
         String name;
+        /** Prepared once so that searching doesn't do it on every key press. */
+        String searchName;
         volatile Bitmap icon;      // home screen size
         volatile Bitmap listIcon;  // app list size
 
@@ -149,15 +147,30 @@ public class HomeActivity extends Activity {
                     ? "Launcher settings" : String.valueOf(info.getLabel());
             name = originalName;
         }
+
+        String pack() { return component.getPackageName(); }
     }
 
-    private SharedPreferences prefs;
+    /** Things other than apps that can appear in search. */
+    private static class Header {
+        final String text;
+        Header(String text) { this.text = text; }
+    }
+
+    private static class Sum {
+        final String answer;
+        Sum(String answer) { this.answer = answer; }
+    }
+
+    SharedPreferences prefs;
+    private SharedPreferences recent;
+    Ui ui;
     private LauncherApps launcherApps;
     private UserHandle user;
 
     /** Every launchable app, sorted by name. Only touched on the main thread. */
-    private List<App> apps = new ArrayList<>();
-    private final List<App> results = new ArrayList<>();
+    List<App> apps = new ArrayList<>();
+    private final List<Object> results = new ArrayList<>();
     private int loadId;
     private volatile int iconLoadId;
     private boolean visible;
@@ -168,35 +181,39 @@ public class HomeActivity extends Activity {
     private boolean batteryRegistered;
     private int batteryLevel = -1;
     private boolean charging;
-
-    private int textColour, dimColour, homeColour, panelColour;
-    /** Tiles and the clock card share these. */
-    private int tileColour, onTileColour;
+    private boolean focus;
+    private String screenTime;
+    private long screenTimeRead;
 
     private FrameLayout root;
-    private LinearLayout home;
+    int screen = HOME;
+    LinearLayout home;
     private LinearLayout favouritesView;
     private ClockView clockView;    // null when hidden
     private TextView dateView;      // null when hidden
     private TextView batteryText;
     private BatteryView batteryIcon;
+    private TextView timeTitle, timeSubtitle, focusText; // null when the card is off
     private LinearLayout drawer;
     private EditText search;
+    /** The signs that number pads leave out. Shown only while doing sums. */
+    private LinearLayout signs;
     private ListView list;
     private AppAdapter adapter;
-    private ScrollView settings;
-    private LinearLayout settingsRows;
+    private List<ContactsPage.Person> people = new ArrayList<>();
+    SettingsScreen settings;
+    ContactsPage contacts;
 
     private GestureDetector gestures;
     private boolean swallowTouches;
     private boolean listWasAtTop;
+    private float downX, downY;
+    private boolean dragging;
 
     /** Height of the status and navigation bars, not counting the keyboard. */
     private int barsHeight;
     /** How much smaller each home row has to be, in pixels, for everything to fit on a short screen. */
     private int rowShrink;
-    /** The settings screen is showing today's usage instead of the settings. */
-    private boolean usageOpen;
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -204,21 +221,23 @@ public class HomeActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("plain", MODE_PRIVATE);
+        recent = getSharedPreferences("recent", MODE_PRIVATE);
+        ui = new Ui(this, prefs);
         launcherApps = (LauncherApps) getSystemService(Context.LAUNCHER_APPS_SERVICE);
         user = Process.myUserHandle();
+        settings = new SettingsScreen(this);
+        contacts = new ContactsPage(this);
+        focus = focusActive();
 
         root = new FrameLayout(this);
         setContentView(root);
         applyInsets();
-        rebuild();
-        int scroll = getIntent().getIntExtra("settingsScroll", -1);
-        if (state == null && scroll >= 0) { // changing theme restarted us from the settings screen
-            showSettings();
-            settings.post(() -> settings.scrollTo(0, scroll));
-        }
-
         gestures = new GestureDetector(this, new Swipes());
+        rebuild();
+        String page = getIntent().getStringExtra("settingsPage");
+        if (state == null && page != null) showSettings(page); // changing theme restarted us
         launcherApps.registerCallback(packageCallback);
+        NoteReminder.schedule(this);
     }
 
     @Override
@@ -229,12 +248,14 @@ public class HomeActivity extends Activity {
         time.addAction(Intent.ACTION_TIME_CHANGED);
         time.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(timeReceiver, time);
-        showTime(motion());
+        checkFocus();
+        showTime(ui.motionLevel() > 0);
         watchBattery();
-        if (home.getVisibility() == View.VISIBLE) popIcons();
+        if (screen == HOME) popIcons();
         if (appsChanged) loadApps();
+        else updateScreenTime();
         BreakReminder.homeShown(this);
-        refreshSettings(); // a permission may just have been given
+        settings.refresh(); // a permission may just have been given
     }
 
     /** Only listens while the level is actually on screen. */
@@ -264,7 +285,7 @@ public class HomeActivity extends Activity {
         watchBattery();
         root.removeCallbacks(reload);
         BreakReminder.homeLeft(this);
-        if (drawerOpen()) showHome();
+        if (screen == DRAWER) showHome();
     }
 
     @Override
@@ -277,7 +298,7 @@ public class HomeActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.hasExtra("settingsScroll")) {
+        if (intent.hasExtra("settingsPage")) {
             // Android 8 gives the restart in rebuild() back to this screen instead of a new one.
             finish();
             startActivity(intent);
@@ -286,14 +307,23 @@ public class HomeActivity extends Activity {
         showHome();
     }
 
-    /** Back returns to the home screen; on the home screen it does nothing. */
     @Override
     public void onBackPressed() {
-        if (usageOpen && settings.getVisibility() == View.VISIBLE) {
-            showSettings();
-            return;
-        }
+        if (screen == SETTINGS && settings.back()) return;
         showHome();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request >= PICK_CONTACT && result == RESULT_OK && data != null) {
+            contacts.picked(request - PICK_CONTACT, data.getData());
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] granted) {
+        if (request == ASK_CONTACTS) contacts.permissionAnswered();
+        settings.refresh();
     }
 
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
@@ -310,7 +340,7 @@ public class HomeActivity extends Activity {
         }
     };
 
-    private void showBattery() {
+    void showBattery() {
         if (batteryLevel < 0) return;
         batteryText.setText(batteryLevel + "%");
         batteryText.setContentDescription("Battery " + batteryLevel + "%" + (charging ? ", charging" : ""));
@@ -323,6 +353,7 @@ public class HomeActivity extends Activity {
         public void onReceive(Context context, Intent intent) {
             // Not animated: tracing digits every minute costs about 20 times a plain redraw.
             showTime(false);
+            checkFocus();
         }
     };
 
@@ -331,12 +362,14 @@ public class HomeActivity extends Activity {
         if (clockView != null) {
             int hours = choice("hours", 0, HOURS);
             boolean full = hours == 2 || hours == 0 && DateFormat.is24HourFormat(this);
+            clockView.setSuffix(full || !prefs.getBoolean("ampm", true) ? ""
+                    : new SimpleDateFormat("a", Locale.US).format(now).toUpperCase(Locale.US), ui.font());
             clockView.setTime(new SimpleDateFormat(full ? "HH:mm" : "h:mm", Locale.US).format(now), animate);
         }
         if (dateView != null) {
             String date = new SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now);
-            float room = getResources().getDisplayMetrics().widthPixels - dp(4 * HOME_MARGIN);
-            if (prefs.getBoolean("battery", true)) room -= batteryText.getPaint().measureText("100%") + dp(41);
+            float room = getResources().getDisplayMetrics().widthPixels - ui.dp(2 * MARGIN + 54);
+            if (prefs.getBoolean("battery", true)) room -= batteryText.getPaint().measureText("100%") + ui.dp(56);
             if (dateView.getPaint().measureText(date) > room) {
                 date = new SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(now);
             }
@@ -346,24 +379,33 @@ public class HomeActivity extends Activity {
 
     // ---------------------------------------------------------------- saved settings
 
-    private int choice(String key, int fallback, String[] options) {
+    int choice(String key, int fallback, String[] options) {
         return Math.max(0, Math.min(options.length - 1, prefs.getInt(key, fallback)));
     }
 
-    private int theme() { return choice("theme", 0, THEMES); }
-    private int layout() { return choice("homeLayout", GRID, LAYOUTS); }
-    private int clockStyle() { return choice("clockStyle", 1, CLOCK_STYLES); }
-    private int textSize() { return TEXT_SIZES[choice("size", 1, SIZES)]; }
-    private boolean light() { return theme() == LIGHT_THEME; }
-    private boolean centred() { return choice("alignment", 1, ALIGNMENTS) == 1; }
-    private int iconStyle() { return choice("iconLook", LINE, ICON_STYLES); }
+    int layout() { return choice("homeLayout", GRID, LAYOUTS); }
+    int clockStyle() { return choice("clockStyle", 1, CLOCK_STYLES); }
+    boolean centred() { return choice("alignment", 1, ALIGNMENTS) == 1; }
+    int iconStyle() { return choice("iconLook", LINE, ICON_STYLES); }
+
+    /** Sizes are in dp. Small, medium and large from older versions are carried over. */
+    int clockSize() { return prefs.getInt("clockDp", new int[]{56, 72, 92}[choice("clockSize", 1, SIZES)]); }
+    int tileSize() { return prefs.getInt("tileDp", new int[]{86, 100, 112}[choice("iconSize", 1, SIZES)]); }
+    int gridGap() { return prefs.getInt("gapDp", 22); }
+    int cardGap() { return prefs.getInt("cardGap", 20); }
+
+    /** Small phones get tighter spacing so that nothing is cut off or touching. */
+    private boolean narrow() { return getResources().getConfiguration().screenWidthDp < 390; }
+    private boolean low() { return getResources().getConfiguration().screenHeightDp < 680; }
+    private boolean veryLow() { return getResources().getConfiguration().screenHeightDp < 560; }
 
     // ---------------------------------------------------------------- screens
 
-    /** Builds every screen from the saved settings. Called again whenever one changes. */
+    /** Builds every screen from the saved settings. Called again whenever the look changes. */
     @SuppressWarnings("deprecation")
-    private void rebuild() {
-        boolean wallpaper = theme() == WALLPAPER_THEME;
+    void rebuild() {
+        ui.load();
+        boolean wallpaper = ui.theme() == Ui.WALLPAPER_THEME;
         if (windowHasWallpaper == null) {
             windowHasWallpaper = wallpaper;
             if (wallpaper) {
@@ -377,62 +419,100 @@ public class HomeActivity extends Activity {
                     .setClass(this, HomeActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
                             | Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                    .putExtra("settingsScroll", settings.getScrollY()));
+                    .putExtra("settingsPage", settings.page()));
             return;
         }
-
-        boolean settingsOpen = settings != null && settings.getVisibility() == View.VISIBLE;
-        int scroll = settingsOpen ? settings.getScrollY() : 0;
-
-        textColour = light() ? Color.BLACK : Color.WHITE;
-        dimColour = light() ? 0xFF666666 : wallpaper ? 0xFFDDDDDD : 0xFF9A9A9A;
-        int solid = light() ? 0xFFE6E6E6 : theme() == 1 ? 0xFF1C1C1E : Color.BLACK;
-        boolean darkTiles = choice("tileColour", 0, TILE_COLOURS) == 0;
-        tileColour = darkTiles ? 0xFF2C2C2E : Color.WHITE;
-        onTileColour = darkTiles ? Color.WHITE : Color.BLACK;
-        for (App app : apps) app.icon = app.listIcon = null;
-        homeColour = wallpaper ? 0x55000000 : solid;
-        panelColour = wallpaper ? 0xE6000000 : solid;
-
-        getWindow().setBackgroundDrawable(new ColorDrawable(wallpaper ? Color.TRANSPARENT : solid));
+        getWindow().setBackgroundDrawable(new ColorDrawable(wallpaper ? Color.TRANSPARENT : ui.background));
 
         int bars = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
-        if (light()) bars |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        if (ui.light()) bars |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         root.setSystemUiVisibility(bars);
 
+        for (App app : apps) app.icon = app.listIcon = null;
         root.removeAllViews();
         buildHome();
+        contacts.build();
+        root.addView(contacts.view, fill());
         buildDrawer();
-        buildSettings();
-        show(settingsOpen ? settings : home);
+        settings.build();
+        root.addView(settings.view, fill());
+        show(screen == DRAWER ? HOME : screen);
         refresh();
         watchBattery();
-        if (settingsOpen) settings.post(() -> settings.scrollTo(0, scroll));
     }
 
-    private void show(View screen) {
-        home.setVisibility(screen == home ? View.VISIBLE : View.INVISIBLE);
-        drawer.setVisibility(screen == drawer ? View.VISIBLE : View.GONE);
-        settings.setVisibility(screen == settings ? View.VISIBLE : View.GONE);
+    /** After a change that only affects the home screen, such as dragging a size slider. */
+    void homeChanged() {
+        for (App app : apps) app.icon = null;
+        root.removeView(home);
+        buildHome();
+        home.setVisibility(screen == HOME ? View.VISIBLE : View.INVISIBLE);
+        showFavourites();
+        watchBattery();
+    }
+
+    void show(int which) {
+        screen = which;
+        home.setVisibility(which == HOME ? View.VISIBLE : View.INVISIBLE);
+        contacts.view.setVisibility(which == CONTACTS ? View.VISIBLE : View.GONE);
+        drawer.setVisibility(which == DRAWER ? View.VISIBLE : View.GONE);
+        settings.view.setVisibility(which == SETTINGS ? View.VISIBLE : View.GONE);
+        home.setTranslationX(0);
+        contacts.view.setTranslationX(0);
         // Solid themes already have this colour as the window background; don't paint it twice.
-        if (theme() == WALLPAPER_THEME) root.setBackgroundColor(screen == home ? homeColour : panelColour);
-        else root.setBackground(null);
+        if (ui.theme() == Ui.WALLPAPER_THEME) {
+            root.setBackgroundColor(which == HOME || which == CONTACTS ? 0x55000000 : 0xE6000000);
+        } else {
+            root.setBackground(null);
+        }
     }
 
-    private void showHome() {
-        if (home.getVisibility() == View.VISIBLE) return;
-        if (drawerOpen()) keyboard().hideSoftInputFromWindow(search.getWindowToken(), 0);
-        show(home);
-        if (visible) slideIn(home, -24);
+    private void hideKeyboard() {
+        keyboard().hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
 
-    private void showDrawer(boolean withKeyboard) {
-        search.setText("");
-        show(drawer);
-        slideIn(drawer, 64);
+    void showHome() {
+        if (screen == HOME) return;
+        int from = screen;
+        hideKeyboard();
+        show(HOME);
+        people = new ArrayList<>();
+        if (!visible) return;
+        if (from == CONTACTS) ui.enter(home, root.getWidth(), 0);
+        else ui.enter(home, 0, -ui.dp(24));
+        updateScreenTime();
+    }
+
+    void showContacts() {
+        show(CONTACTS);
+        contacts.shown();
+        ui.enter(contacts.view, -root.getWidth(), 0);
+    }
+
+    /** @param numbers open with a number pad, for sums */
+    private void showDrawer(boolean withKeyboard, boolean numbers) {
+        search.setInputType(numbers ? InputType.TYPE_CLASS_PHONE
+                : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        signs.setVisibility(numbers ? View.VISIBLE : View.GONE);
+        search.setHint(numbers ? "Type a sum" : "Search apps…");
+        show(DRAWER);
+        if (search.length() > 0) search.setText(""); // also filters
+        else filter();
+        list.setSelection(0);
+        ui.enter(drawer, 0, ui.dp(64));
         loadListIcons();
+        if (prefs.getBoolean("searchContacts", false) && contacts.allowed()) {
+            new Thread(() -> {
+                List<ContactsPage.Person> found = contacts.everyone();
+                runOnUiThread(() -> {
+                    if (screen != DRAWER) return;
+                    people = found;
+                    if (search.length() > 0) filter();
+                });
+            }).start();
+        }
         if (withKeyboard) {
             search.requestFocus();
             search.post(() -> keyboard().showSoftInput(search, 0));
@@ -441,37 +521,16 @@ public class HomeActivity extends Activity {
         }
     }
 
-    private void showSettings() {
-        if (drawerOpen()) keyboard().hideSoftInputFromWindow(search.getWindowToken(), 0);
-        usageOpen = false;
-        fillSettings();
-        settings.scrollTo(0, 0);
-        show(settings);
-        slideIn(settings, 64);
-    }
-
-    /**
-     * Animations are short, and only ever run in response to something happening. They also stop
-     * when animations are off in Android itself, which includes battery saver.
-     */
-    private boolean motion() {
-        return prefs.getBoolean("motion", true) && ValueAnimator.areAnimatorsEnabled();
-    }
-
-    private void slideIn(View screen, int fromDp) {
-        screen.animate().cancel();
-        screen.setAlpha(1);
-        screen.setTranslationY(0);
-        if (!motion()) return;
-        screen.setAlpha(0);
-        screen.setTranslationY(dp(fromDp));
-        screen.animate().alpha(1).translationY(0).setStartDelay(0).setDuration(220)
-                .setInterpolator(new DecelerateInterpolator(2)).withLayer();
+    void showSettings(String page) {
+        hideKeyboard();
+        settings.open(page);
+        show(SETTINGS);
+        ui.enter(settings.view, 0, ui.dp(64));
     }
 
     /** Coming back to the home screen: the apps grow into place one after another. */
     private void popIcons() {
-        if (!motion()) return;
+        if (ui.motionLevel() < 2) return;
         int order = 0;
         for (int i = 0; i < favouritesView.getChildCount(); i++) {
             View line = favouritesView.getChildAt(i);
@@ -480,534 +539,403 @@ public class HomeActivity extends Activity {
             for (int j = 0; j < count; j++) {
                 View cell = cells == null ? line : cells.getChildAt(j);
                 cell.animate().cancel();
+                cell.forceHasOverlappingRendering(false); // fade without an extra drawing layer
                 cell.setAlpha(0);
-                cell.setScaleX(0.8f);
-                cell.setScaleY(0.8f);
+                cell.setScaleX(0.85f);
+                cell.setScaleY(0.85f);
                 cell.animate().alpha(1).scaleX(1).scaleY(1).setStartDelay(25 * order++).setDuration(220)
                         .setInterpolator(new DecelerateInterpolator(2));
             }
         }
     }
 
-    private boolean drawerOpen() {
-        return drawer.getVisibility() == View.VISIBLE;
-    }
+    // ---------------------------------------------------------------- home screen
 
     private void buildHome() {
-        home = column();
-        home.setPadding(dp(HOME_MARGIN), dp(24), dp(HOME_MARGIN), dp(12));
+        home = ui.column();
+        home.setPadding(ui.dp(MARGIN), ui.dp(16), ui.dp(MARGIN), ui.dp(4));
         home.setGravity(centred() ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         home.setOnLongClickListener(v -> {
-            showSettings();
+            showSettings("");
             return true;
         });
         buildClock();
+        buildTimeCard();
 
         String note = prefs.getString("note", "");
         if (!note.isEmpty()) {
-            TextView noteView = row(note);
-            noteView.setTextSize(18);
+            TextView noteView = ui.text(note, 17, ui.text);
             noteView.setSingleLine(false);
-            noteView.setMaxLines(4);
-            noteView.setPadding(dp(2), dp(24), 0, dp(8));
+            noteView.setMaxLines(3);
+            noteView.setPadding(ui.dp(4), ui.dp(16), ui.dp(4), ui.dp(4));
             noteView.setGravity(centred() ? Gravity.CENTER_HORIZONTAL : Gravity.START);
-            noteView.setOnClickListener(v -> editNote());
-            home.addView(noteView, wrap());
+            noteView.setOnClickListener(v -> showSettings("notes"));
+            home.addView(noteView, Ui.wide());
         }
 
-        // As in the sketch: the apps sit below the middle, with search near the bottom edge.
-        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 2));
-        favouritesView = column();
+        int position = choice("position", 1, POSITIONS);
+        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, position + 0.5f));
+        favouritesView = ui.column();
         favouritesView.setGravity(centred() ? Gravity.CENTER_HORIZONTAL : Gravity.START);
-        home.addView(favouritesView, matchWidth());
-        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+        LinearLayout.LayoutParams apart = Ui.wide();
+        apart.topMargin = apart.bottomMargin = ui.dp(low() ? 10 : 14);
+        home.addView(favouritesView, apart);
+        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 2.5f - position));
 
-        if (prefs.getBoolean("homeSearch", true)) {
-            TextView searchButton = row("Search");
-            searchButton.setTextSize(18);
-            searchButton.setGravity(Gravity.CENTER);
-            searchButton.setMinHeight(dp(56));
-            searchButton.setOnClickListener(v -> showDrawer(true));
-            home.addView(searchButton, matchWidth());
-        }
-        root.addView(home, fill());
+        if (prefs.getBoolean("homeSearch", true)) buildSearchBar();
+        buildFooter();
+        root.addView(home, 0, fill());
     }
 
-    /** Clock, date and battery, in one card across the top unless the card is turned off. */
+    /** Digits, a thin line, then the date and battery. */
     private void buildClock() {
         boolean card = prefs.getBoolean("clockCard", true);
         boolean showDate = prefs.getBoolean("date", true);
         boolean showBattery = prefs.getBoolean("battery", true);
-        int strong = card ? onTileColour : textColour;
-        int soft = !card ? dimColour : onTileColour == Color.BLACK ? 0xFF666666 : 0xFFB0B0B0;
-
-        LinearLayout box = column();
-        if (card) {
-            GradientDrawable background = new GradientDrawable();
-            background.setColor(tileColour);
-            background.setCornerRadius(dp(28));
-            box.setBackground(background);
-            box.setPadding(dp(24), dp(26), dp(24), dp(20));
-        } else {
-            box.setPadding(dp(8), dp(24), dp(8), 0);
-        }
+        LinearLayout box = ui.column();
+        if (card) box.setBackground(ui.shape(ui.surface, Ui.RADIUS));
+        box.setPadding(ui.dp(27), ui.dp(!card ? 12 : low() ? 18 : 26), ui.dp(27), ui.dp(!card ? 0 : low() ? 8 : 14));
 
         clockView = null;
         if (clockStyle() != CLOCK_HIDDEN) {
-            clockView = new ClockView(this, dp(CLOCK_SIZES[choice("clockSize", 1, SIZES)]),
-                    dp(CLOCK_STROKES[clockStyle()]), strong, centred());
+            clockView = new ClockView(this, ui.dp(clockSize()), ui.dp(CLOCK_STROKES[clockStyle()]), ui.text, centred());
             clockView.setOnClickListener(v -> open(new Intent(AlarmClock.ACTION_SHOW_ALARMS)));
-            box.addView(clockView, matchWidth());
+            box.addView(clockView, Ui.wide());
+            if (showDate || showBattery) {
+                View line = ui.divider(false);
+                ((LinearLayout.LayoutParams) line.getLayoutParams()).topMargin = ui.dp(low() ? 12 : 18);
+                box.addView(line);
+            }
         }
 
-        // Date on the left and battery on the right, under the digits.
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setPadding(0, clockView == null ? 0 : dp(16), 0, 0);
+        LinearLayout line = ui.bar();
+        line.setPadding(0, ui.dp(9), 0, 0);
         dateView = null;
         if (showDate) {
-            dateView = new TextView(this);
-            styleSmall(dateView, soft);
+            dateView = ui.text("", 17, ui.text);
+            dateView.setLetterSpacing(0.03f);
+            dateView.setMinHeight(ui.dp(38));
+            dateView.setGravity(Gravity.CENTER_VERTICAL);
             dateView.setOnClickListener(v -> open(Intent.makeMainSelectorActivity(
                     Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)));
-            line.addView(dateView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            line.addView(dateView, Ui.weight(1));
         } else {
             line.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
         }
-        batteryText = new TextView(this);
-        batteryIcon = new BatteryView(this, soft, card ? tileColour
-                : theme() == WALLPAPER_THEME ? Color.BLACK : homeColour);
+        batteryText = ui.text("", 15, ui.text);
+        batteryIcon = new BatteryView(this, ui.text, card ? ui.surface : ui.background);
         if (showBattery) {
-            styleSmall(batteryText, soft);
-            LinearLayout group = new LinearLayout(this);
-            group.setGravity(Gravity.CENTER_VERTICAL);
-            group.addView(batteryText, wrap());
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(27), dp(14));
-            size.setMarginStart(dp(6));
+            if (showDate) line.addView(ui.divider(true));
+            LinearLayout group = ui.bar();
+            group.setMinimumHeight(ui.dp(38));
+            group.setPadding(ui.dp(18), 0, 0, 0);
+            LinearLayout.LayoutParams size = ui.size(14, 27);
+            size.setMarginEnd(ui.dp(9));
             group.addView(batteryIcon, size);
+            group.addView(batteryText, Ui.wrap());
             group.setOnClickListener(v -> open(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)));
-            line.addView(group, wrap());
+            line.addView(group, Ui.wrap());
         }
-        if (showDate || showBattery) box.addView(line, matchWidth());
+        if (showDate || showBattery) box.addView(line, Ui.wide());
 
         showTime(false);
         showBattery();
-        if (clockView != null || showDate || showBattery) home.addView(box, matchWidth());
+        if (clockView != null || showDate || showBattery) home.addView(box, Ui.wide());
     }
 
-    private void styleSmall(TextView view, int colour) {
-        view.setTextSize(15);
-        view.setTextColor(colour);
-        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        view.setSingleLine(true);
-        view.setEllipsize(TextUtils.TruncateAt.END);
-        view.setPadding(0, dp(4), 0, dp(4));
-    }
+    /** Screen time on the left, focus mode on the right. */
+    private void buildTimeCard() {
+        timeTitle = timeSubtitle = focusText = null;
+        if (!prefs.getBoolean("timeCard", true)) return;
+        LinearLayout card = ui.bar();
+        card.setBackground(ui.shape(ui.surface, 22));
 
-    private void buildDrawer() {
-        drawer = column();
-        drawer.setPadding(dp(32), dp(24), dp(32), 0);
-        drawer.setClickable(true);
+        LinearLayout left = ui.bar();
+        left.setPadding(ui.dp(narrow() ? 16 : 26), 0, ui.dp(8), 0);
+        left.setBackground(ui.pressable(Color.TRANSPARENT, 22));
+        left.setOnClickListener(v -> showSettings("wellbeing"));
+        LinearLayout.LayoutParams size = ui.size(28, 28);
+        size.setMarginEnd(ui.dp(narrow() ? 12 : 20));
+        left.addView(ui.icon(R.drawable.line_clock, ui.text), size);
+        LinearLayout words = ui.column();
+        timeTitle = ui.text("", 16, ui.text);
+        timeSubtitle = ui.text("", 13, ui.dim);
+        words.addView(timeTitle);
+        words.addView(timeSubtitle);
+        left.addView(words, Ui.weight(1));
+        card.addView(left, new LinearLayout.LayoutParams(0, ui.dp(low() ? 54 : 61), narrow() ? 1.15f : 1.35f));
 
-        search = new EditText(new ContextThemeWrapper(this, light() ? R.style.PlainLight : R.style.Plain));
-        search.setHint("Search");
-        search.setHintTextColor(dimColour);
-        search.setTextColor(textColour);
-        search.setTextSize(textSize());
-        search.setBackground(null);
-        search.setPadding(0, dp(12), 0, dp(12));
-        search.setSingleLine(true);
-        search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        search.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        search.setOnEditorActionListener((v, action, event) -> {
-            if (!results.isEmpty()) launch(results.get(0), list.getChildAt(0));
-            return true;
+        card.addView(ui.divider(true));
+        LinearLayout right = ui.bar();
+        right.setPadding(ui.dp(narrow() ? 12 : 16), 0, ui.dp(narrow() ? 8 : 16), 0);
+        right.setBackground(ui.pressable(Color.TRANSPARENT, 22));
+        right.setOnClickListener(v -> {
+            ui.tick(v);
+            toggleFocus();
         });
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void afterTextChanged(Editable s) {
-                filter();
-                list.setSelection(0);
-            }
-        });
-        drawer.addView(search, matchWidth());
+        focusText = ui.text("", narrow() ? 14 : 15, ui.text);
+        right.addView(focusText, Ui.weight(1));
+        right.addView(ui.chevron());
+        card.addView(right, new LinearLayout.LayoutParams(0, ui.dp(low() ? 54 : 61), 1));
 
-        adapter = new AppAdapter();
-        list = new ListView(this);
-        list.setDivider(null);
-        list.setVerticalScrollBarEnabled(false);
-        list.setFocusableInTouchMode(true);
-        list.setAdapter(adapter);
-        list.setOnItemClickListener((parent, v, position, id) -> launch(results.get(position), v));
-        list.setOnItemLongClickListener((parent, v, position, id) -> {
-            showAppMenu(results.get(position));
-            return true;
-        });
-        drawer.addView(list, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        root.addView(drawer, fill());
+        LinearLayout.LayoutParams params = Ui.wide();
+        params.topMargin = ui.dp(low() ? Math.min(12, cardGap()) : cardGap());
+        home.addView(card, params);
+        showScreenTime();
     }
 
-    /** Draw behind the system bars, but keep content clear of them and the keyboard. */
-    @SuppressWarnings("deprecation")
-    private void applyInsets() {
-        // Otherwise Android tints the button bar grey.
-        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
-        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
-        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (r - l != oldR - oldL || b - t != oldB - oldT) root.post(this::showFavourites);
-        });
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int bars = insets.getStableInsetTop() + insets.getStableInsetBottom();
-            if (bars != barsHeight) {
-                barsHeight = bars;
-                root.post(this::showFavourites);
-            }
-            if (Build.VERSION.SDK_INT >= 30) {
-                Insets i = insets.getInsets(WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                v.setPadding(i.left, i.top, i.right, i.bottom);
-            } else {
-                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            }
-            return insets;
-        });
+    private void showScreenTime() {
+        if (timeTitle == null) return;
+        boolean on = prefs.getBoolean("usage", false) && Usage.allowed(this);
+        setIfNew(timeTitle, !on ? "Screen time" : screenTime == null ? "…" : screenTime);
+        setIfNew(timeSubtitle, on ? "Screen time today" : "Tap to turn on");
+        setIfNew(focusText, focus ? "Focus is on" : "Stay focused");
     }
 
-    // ---------------------------------------------------------------- settings screen
-
-    private void buildSettings() {
-        settings = new ScrollView(this);
-        settings.setVerticalScrollBarEnabled(false);
-        settingsRows = column();
-        settingsRows.setPadding(dp(32), dp(32), dp(32), dp(32));
-        settings.addView(settingsRows);
-        root.addView(settings, fill());
+    /** Setting the same text again would still make Android lay out the whole screen. */
+    private static void setIfNew(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
     }
 
-    private void fillSettings() {
-        if (usageOpen) return;
-        settingsRows.removeAllViews();
-        TextView title = row("Launcher settings");
-        title.setTextSize(30);
-        settingsRows.addView(title, matchWidth());
-
-        heading("Home screen");
-        setting("Home apps", visibleFavourites().size() + " of " + MAX_FAVOURITES, this::chooseHomeApps);
-        choiceSetting("Show apps as", "homeLayout", GRID, LAYOUTS);
-        if (layout() == GRID) switchSetting("App names under icons", "names", false);
-        if (layout() == GRID || layout() == ROW) {
-            choiceSetting("Icon style", "iconLook", LINE, ICON_STYLES);
-            choiceSetting("Icon size", "iconSize", 1, SIZES);
-        }
-        choiceSetting("Tile colour", "tileColour", 0, TILE_COLOURS);
-        switchSetting("Search button", "homeSearch", true);
-        choiceSetting("Alignment", "alignment", 1, ALIGNMENTS);
-        String note = prefs.getString("note", "");
-        setting("Note", note.isEmpty() ? "None" : note, this::editNote);
-
-        heading("Clock");
-        choiceSetting("Clock style", "clockStyle", 1, CLOCK_STYLES);
-        if (clockStyle() != CLOCK_HIDDEN) {
-            choiceSetting("Clock size", "clockSize", 1, SIZES);
-            choiceSetting("Time format", "hours", 0, HOURS);
-        }
-        switchSetting("Clock card", "clockCard", true);
-        switchSetting("Date", "date", true);
-        switchSetting("Battery level", "battery", true);
-
-        heading("Look");
-        choiceSetting("Theme", "theme", 0, THEMES);
-        choiceSetting("Text size", "size", 1, SIZES);
-
-        switchSetting("Animations", "motion", true);
-
-        heading("App list");
-        switchSetting("Icons in the list", "listIcons", false);
-        switchSetting("Open keyboard straight away", "keyboard", true);
-        setting("Hidden apps", String.valueOf(hidden().size()), this::showHiddenApps);
-
-        heading("Wellbeing");
-        boolean tracking = prefs.getBoolean("usage", false);
-        boolean allowed = tracking && Usage.allowed(this);
-        setting("Track app usage", !tracking ? "Off" : allowed ? "On" : "Needs access", () -> {
-            if (tracking && !allowed) {
-                askForUsageAccess();
-                return;
-            }
-            prefs.edit().putBoolean("usage", !tracking).apply();
-            fillSettings();
-            if (!tracking && !Usage.allowed(this)) askForUsageAccess();
-        });
-        if (allowed) {
-            setting("Today's usage", null, this::showUsage);
-            int minutes = BreakReminder.minutes(this);
-            boolean muted = minutes > 0 && !notifications().areNotificationsEnabled();
-            setting("Remind me to take a break", minutes == 0 ? "Off" : muted ? "Notifications off"
-                    : "After " + minutes + " min", muted ? this::askForNotifications : this::chooseBreak);
-            if (minutes > 0) {
-                setting("Apps without reminders", String.valueOf(breakSkip().size()), this::chooseBreakSkip);
-            }
-        }
-
-        heading("Gestures");
-        swipeSetting("Swipe left opens", "swipeLeft");
-        swipeSetting("Swipe right opens", "swipeRight");
-
-        heading("More");
-        setting("Set as default launcher", null, () -> open(new Intent(Settings.ACTION_HOME_SETTINGS)));
-        setting("Change wallpaper", null, () -> open(new Intent(Intent.ACTION_SET_WALLPAPER)));
-        setting("Phone settings", null, () -> open(new Intent(Settings.ACTION_SETTINGS)));
-        setting("Reset launcher", null, () -> dialog("Reset all launcher settings?")
-                .setMessage("This clears your home apps, names, hidden apps and look.")
-                .setPositiveButton("Reset", (d, w) -> {
-                    prefs.edit().clear().apply();
-                    addStarterApps();
-                    nameAndSort(apps);
-                    rebuild();
-                })
-                .setNegativeButton("Cancel", null).show());
-    }
-
-    private void heading(String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(14);
-        view.setTextColor(dimColour);
-        view.setPadding(0, dp(28), 0, dp(4));
-        settingsRows.addView(view, matchWidth());
-    }
-
-    private void setting(String title, String value, Runnable action) {
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setMinimumHeight(dp(52));
-        line.setOnClickListener(v -> action.run());
-        TextView name = row(title);
-        name.setTextSize(18);
-        name.setSingleLine(false);
-        line.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (value != null) {
-            TextView detail = row(value);
-            detail.setTextSize(16);
-            detail.setTextColor(dimColour);
-            detail.setMaxWidth(dp(150));
-            detail.setPadding(dp(16), 0, 0, 0);
-            line.addView(detail, wrap());
-        }
-        settingsRows.addView(line, matchWidth());
-    }
-
-    private void choiceSetting(String title, String key, int fallback, String[] options) {
-        int current = choice(key, fallback, options);
-        setting(title, options[current], () -> dialog(title)
-                .setSingleChoiceItems(options, current, (d, which) -> {
-                    d.dismiss();
-                    prefs.edit().putInt(key, which).apply();
-                    rebuild();
-                }).show());
-    }
-
-    private void switchSetting(String title, String key, boolean fallback) {
-        boolean on = prefs.getBoolean(key, fallback);
-        setting(title, on ? "On" : "Off", () -> {
-            prefs.edit().putBoolean(key, !on).apply();
-            rebuild();
-        });
-    }
-
-    private void swipeSetting(String title, String key) {
-        App current = find(prefs.getString(key, ""));
-        setting(title, current == null ? "Nothing" : current.name, () -> {
-            String[] names = new String[apps.size() + 1];
-            names[0] = "Nothing";
-            for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).name;
-            List<App> shown = new ArrayList<>(apps);
-            dialog(title).setSingleChoiceItems(names, shown.indexOf(current) + 1, (d, which) -> {
-                d.dismiss();
-                prefs.edit().putString(key, which == 0 ? "" : shown.get(which - 1).key).apply();
-                rebuild();
-            }).show();
-        });
-    }
-
-    private void chooseHomeApps() {
-        List<App> shown = new ArrayList<>(apps);
-        List<App> chosen = visibleFavourites();
-        String[] names = new String[shown.size()];
-        boolean[] ticked = new boolean[shown.size()];
-        for (int i = 0; i < names.length; i++) {
-            names[i] = shown.get(i).name;
-            ticked[i] = chosen.contains(shown.get(i));
-        }
-        dialog("Pick up to " + MAX_FAVOURITES + " apps")
-                .setMultiChoiceItems(names, ticked, (d, which, on) -> {
-                    if (on && chosen.size() >= MAX_FAVOURITES) {
-                        ticked[which] = false;
-                        ((AlertDialog) d).getListView().setItemChecked(which, false);
-                        toast("That's " + MAX_FAVOURITES + ". Untick one first.");
-                    } else if (on) {
-                        chosen.add(shown.get(which));
-                    } else {
-                        chosen.remove(shown.get(which));
-                    }
-                })
-                .setPositiveButton("Save", (d, w) -> {
-                    List<String> keys = new ArrayList<>();
-                    for (App app : chosen) keys.add(app.key);
-                    saveFavourites(keys);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showHiddenApps() {
-        Set<String> keys = hidden();
-        List<App> hiddenApps = new ArrayList<>();
-        for (App app : apps) if (keys.contains(app.key)) hiddenApps.add(app);
-        if (hiddenApps.isEmpty()) {
-            toast("Hold an app in the list to hide it");
-            return;
-        }
-        String[] names = new String[hiddenApps.size()];
-        for (int i = 0; i < names.length; i++) names[i] = hiddenApps.get(i).name;
-        dialog("Tap to unhide")
-                .setItems(names, (d, which) -> setHidden(hiddenApps.get(which), false))
-                .show();
-    }
-
-    private void editNote() {
-        askForText("Note", prefs.getString("note", ""), "Shown on your home screen", text -> {
-            prefs.edit().putString("note", text).apply();
-            rebuild();
-        });
-    }
-
-    // ---------------------------------------------------------------- wellbeing
-
-    private void askForUsageAccess() {
-        dialog("Allow usage access")
-                .setMessage("Android keeps a log of which apps are open. To show your usage, Plain needs "
-                        + "permission to read it.\n\nChoose Plain on the next screen and allow it. "
-                        + "The information stays on this phone.")
-                .setPositiveButton("Open settings", (d, w) -> open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)))
-                .setNegativeButton("Not now", null)
-                .show();
-    }
-
-    private void askForNotifications() {
-        if (Build.VERSION.SDK_INT >= 33
-                && !prefs.getBoolean("askedNotifications", false)) {
-            prefs.edit().putBoolean("askedNotifications", true).apply();
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0);
-        } else {
-            open(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
-        }
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
-        refreshSettings();
-    }
-
-    private void chooseBreak() {
-        int[] minutes = {0, 15, 30, 45, 60, 90};
-        String[] names = new String[minutes.length];
-        int current = -1;
-        for (int i = 0; i < minutes.length; i++) {
-            names[i] = i == 0 ? "Off" : "After " + minutes[i] + " minutes in one app";
-            if (minutes[i] == BreakReminder.minutes(this)) current = i;
-        }
-        dialog("Remind me to take a break").setSingleChoiceItems(names, current, (d, which) -> {
-            d.dismiss();
-            prefs.edit().putInt("breakMinutes", minutes[which]).apply();
-            fillSettings();
-            if (which > 0 && !notifications().areNotificationsEnabled()) askForNotifications();
-        }).show();
-    }
-
-    private Set<String> breakSkip() {
-        return new HashSet<>(prefs.getStringSet("breakSkip", Collections.emptySet()));
-    }
-
-    private void chooseBreakSkip() {
-        List<App> shown = new ArrayList<>(apps);
-        Set<String> skip = breakSkip();
-        String[] names = new String[shown.size()];
-        boolean[] ticked = new boolean[shown.size()];
-        for (int i = 0; i < names.length; i++) {
-            names[i] = shown.get(i).name;
-            ticked[i] = skip.contains(shown.get(i).component.getPackageName());
-        }
-        dialog("Never remind me in")
-                .setMultiChoiceItems(names, ticked, (d, which, on) -> {
-                    String app = shown.get(which).component.getPackageName();
-                    if (on) skip.add(app); else skip.remove(app);
-                })
-                .setPositiveButton("Save", (d, w) -> {
-                    prefs.edit().putStringSet("breakSkip", skip).apply();
-                    fillSettings();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void showUsage() {
-        usageOpen = true;
+    /** Reads Android's log at most once a minute, and only when the card is there to show it. */
+    private void updateScreenTime() {
+        showScreenTime();
+        if (timeTitle == null || !prefs.getBoolean("usage", false) || apps.isEmpty() || !Usage.allowed(this)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (screenTime != null && now - screenTimeRead < 60_000) return;
+        screenTimeRead = now;
+        Set<String> packages = new HashSet<>();
+        for (App app : apps) if (!isLauncher(app)) packages.add(app.pack());
         new Thread(() -> {
-            Usage usage = Usage.read(this);
+            String total = Usage.format(Usage.read(this).total(packages));
             runOnUiThread(() -> {
-                if (usageOpen && !isDestroyed()) fillUsage(usage);
+                screenTime = total;
+                if (!isDestroyed()) showScreenTime();
             });
         }).start();
     }
 
-    private void fillUsage(Usage usage) {
-        List<String> used = new ArrayList<>();
-        Map<String, String> names = new HashMap<>();
-        for (App app : apps) {
-            String key = app.component.getPackageName();
-            // Some packages have several icons; count each package once.
-            if (!isLauncher(app) && usage.today.containsKey(key) && names.put(key, app.name) == null) used.add(key);
+    private void buildSearchBar() {
+        LinearLayout bar = ui.bar();
+        bar.setBackground(ui.pressable(ui.surface, 28));
+        bar.setPadding(ui.dp(22), 0, ui.dp(6), 0);
+        bar.setOnClickListener(v -> showDrawer(true, false));
+        LinearLayout.LayoutParams size = ui.size(22, 22);
+        size.setMarginEnd(ui.dp(18));
+        bar.addView(ui.icon(R.drawable.line_search, ui.text), size);
+        bar.addView(ui.text("Search apps…", 16, ui.dim), Ui.weight(1));
+        if (prefs.getBoolean("calculator", true)) {
+            bar.addView(ui.divider(true));
+            ImageView sums = ui.icon(R.drawable.line_calculator, ui.text);
+            sums.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(16));
+            sums.setContentDescription("Calculator");
+            sums.setBackground(ui.pressable(Color.TRANSPARENT, 28));
+            sums.setOnClickListener(v -> showDrawer(true, true));
+            bar.addView(sums, ui.size(56, 54));
         }
-        Collections.sort(used, (a, b) -> Long.compare(usage.today.get(b).millis, usage.today.get(a).millis));
-        long total = 0;
-        for (String key : used) total += usage.today.get(key).millis;
-
-        settingsRows.removeAllViews();
-        TextView title = row(Usage.format(total));
-        title.setTextSize(44);
-        settingsRows.addView(title, matchWidth());
-        heading(used.isEmpty() ? "No apps used today" : "In apps today");
-        long most = used.isEmpty() ? 1 : Math.max(1, usage.today.get(used.get(0)).millis);
-        for (String key : used) {
-            Usage.AppTime time = usage.today.get(key);
-            setting(names.get(key), Usage.format(time.millis), () -> open(new Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", key, null))));
-            TextView opens = new TextView(this);
-            opens.setText(time.opens == 1 ? "Opened once" : "Opened " + time.opens + " times");
-            opens.setTextSize(14);
-            opens.setTextColor(dimColour);
-            settingsRows.addView(opens, matchWidth());
-            LinearLayout bar = new LinearLayout(this);
-            View filled = new View(this);
-            filled.setBackgroundColor(textColour);
-            bar.addView(filled, new LinearLayout.LayoutParams(0, dp(2), time.millis));
-            bar.addView(new View(this), new LinearLayout.LayoutParams(0, dp(2), most - time.millis));
-            LinearLayout.LayoutParams params = matchWidth();
-            params.topMargin = dp(8);
-            params.bottomMargin = dp(8);
-            settingsRows.addView(bar, params);
-        }
-        settings.scrollTo(0, 0);
-        slideIn(settings, 64);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(55));
+        params.setMargins(ui.dp(4), 0, ui.dp(4), 0);
+        home.addView(bar, params);
     }
 
-    private NotificationManager notifications() {
-        return (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+    /** Page dots and the hint that the app list is a swipe up. */
+    private void buildFooter() {
+        home.addView(dots(HOME), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(low() ? 26 : 36)));
+        if (veryLow()) return;
+        ImageView up = ui.icon(R.drawable.line_up, ui.dim);
+        up.setPadding(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(4));
+        up.setContentDescription("All apps");
+        up.setOnClickListener(v -> showDrawer(prefs.getBoolean("keyboard", true), false));
+        LinearLayout.LayoutParams params = ui.size(72, 32);
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        home.addView(up, params);
+    }
+
+    View dots(int current) {
+        LinearLayout dots = ui.bar();
+        dots.setGravity(Gravity.CENTER);
+        dots.setContentDescription(current == HOME ? "Favourite contacts" : "Home");
+        dots.setOnClickListener(v -> {
+            if (current == HOME) showContacts();
+            else showHome();
+        });
+        for (int i = 0; i < 2; i++) {
+            View dot = new View(this);
+            dot.setBackground(ui.shape(i == current ? ui.text : ui.line, 4));
+            LinearLayout.LayoutParams size = ui.size(8, 8);
+            size.setMargins(ui.dp(6), 0, ui.dp(6), 0);
+            dots.addView(dot, size);
+        }
+        return dots;
+    }
+
+    // ---------------------------------------------------------------- home apps
+
+    void showFavourites() {
+        rowShrink = 0;
+        if (clockView != null) clockView.shrink(0);
+        fillFavourites();
+        if (root.getHeight() == 0) return; // runs again once the screen size is known
+
+        // Short screens: make the rows smaller first, then the clock.
+        int over = homeOverflow();
+        if (over > 0) {
+            int rows = Math.max(1, favouritesView.getChildCount());
+            int most = layout() == GRID ? Math.max(0, tileHeight() - ui.dp(SHORT_ROW)) : layout() == ROW ? 0 : ui.dp(14);
+            rowShrink = Math.min(most, (over + rows - 1) / rows);
+            fillFavourites();
+            over = homeOverflow();
+            if (over > 0 && clockView != null) clockView.shrink(over);
+        }
+        settings.homeRedrawn();
+    }
+
+    private int homeOverflow() {
+        home.measure(View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        home.requestLayout();
+        return home.getMeasuredHeight() - (root.getHeight() - barsHeight);
+    }
+
+    private void fillFavourites() {
+        favouritesView.removeAllViews();
+        List<App> favourites = homeApps();
+        if (favourites.isEmpty()) {
+            TextView hint = ui.text(focus ? "No essential apps chosen."
+                    : "Swipe up for your apps.\nHold one to add it here.\nHold empty space for settings.", 16, ui.dim);
+            hint.setSingleLine(false);
+            favouritesView.addView(hint, Ui.wrap());
+        } else if (layout() == GRID || layout() == ROW) {
+            int columns = layout() == ROW ? MAX_FAVOURITES : GRID_COLUMNS;
+            for (int start = 0; start < favourites.size(); start += columns) {
+                LinearLayout line = new LinearLayout(this);
+                for (int i = start; i < start + columns; i++) {
+                    // Empty cells keep the tiles lined up when there are fewer than six.
+                    boolean filled = i < favourites.size();
+                    line.addView(filled ? tile(favourites.get(i)) : new View(this),
+                            new LinearLayout.LayoutParams(0, filled ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, 1));
+                }
+                LinearLayout.LayoutParams params = Ui.wide();
+                if (start > 0) params.topMargin = ui.dp(low() ? Math.min(12, gridGap()) : gridGap() * 1.15f);
+                favouritesView.addView(line, params);
+            }
+        } else {
+            for (App app : favourites) {
+                TextView view = ui.text(app.name, 24, ui.text);
+                view.setPadding(0, ui.dp(9) - rowShrink / 2, 0, ui.dp(9) - rowShrink / 2);
+                view.setOnClickListener(v -> launch(app, v));
+                view.setOnLongClickListener(v -> {
+                    showAppMenu(app);
+                    return true;
+                });
+                favouritesView.addView(view, Ui.wrap());
+            }
+        }
+    }
+
+    private int tileWidth() {
+        boolean row = layout() == ROW;
+        int cell = (getResources().getDisplayMetrics().widthPixels - ui.dp(2 * MARGIN)) / (row ? MAX_FAVOURITES : GRID_COLUMNS);
+        return Math.min(ui.dp(row ? tileSize() / 2f : tileSize()), cell - ui.dp(row ? 6 : Math.min(gridGap(), 40)));
+    }
+
+    private boolean labels() { return layout() == GRID && prefs.getBoolean("names", true); }
+
+    private int tileHeight() { return labels() ? Math.round(tileWidth() * 1.07f) : tileWidth(); }
+
+    private View tile(App app) {
+        int width = tileWidth(), height = tileHeight() - rowShrink;
+        LinearLayout tile = ui.column();
+        tile.setGravity(Gravity.CENTER);
+        tile.setBackground(ui.pressable(ui.tile, layout() == ROW ? 14 : Ui.RADIUS));
+        tile.setContentDescription(app.name);
+        int size = Math.round(width * 0.5f);
+        if (labels()) size = Math.min(size, height - ui.dp(38));
+
+        ImageView image = new ImageView(this);
+        if (app.icon == null) app.icon = drawIcon(app, Math.round(width * 0.5f), false);
+        image.setImageBitmap(app.icon);
+        tile.addView(image, new LinearLayout.LayoutParams(size, size));
+        if (labels()) {
+            TextView name = ui.text(app.name, 13, ui.onTile);
+            name.setPadding(ui.dp(6), ui.dp(7), ui.dp(6), 0);
+            tile.addView(name, Ui.wrap());
+        }
+        if (ui.motionLevel() > 0) {
+            tile.setStateListAnimator(AnimatorInflater.loadStateListAnimator(this, R.animator.press));
+        }
+        tile.setOnClickListener(v -> {
+            ui.tick(v);
+            launch(app, v);
+        });
+        tile.setOnLongClickListener(v -> {
+            showAppMenu(app);
+            return true;
+        });
+        FrameLayout cell = new FrameLayout(this);
+        cell.addView(tile, new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
+        return cell;
+    }
+
+    // ---------------------------------------------------------------- focus mode
+
+    Set<String> essentials() {
+        return new HashSet<>(prefs.getStringSet("essential", Collections.emptySet()));
+    }
+
+    /** On when switched on by hand, or during the daily schedule unless it was ended early. */
+    boolean focusActive() {
+        if (prefs.getBoolean("focus", false)) return true;
+        if (!prefs.getBoolean("focusSchedule", false)) return false;
+        return inSchedule() && System.currentTimeMillis() > prefs.getLong("focusSkip", 0);
+    }
+
+    private boolean inSchedule() {
+        Calendar now = Calendar.getInstance();
+        int minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
+        int from = prefs.getInt("focusFrom", 9 * 60), to = prefs.getInt("focusTo", 17 * 60);
+        return from <= to ? minute >= from && minute < to : minute >= from || minute < to;
+    }
+
+    void toggleFocus() {
+        if (!focus && essentials().isEmpty()) {
+            showSettings("focus"); // nothing chosen yet
+            return;
+        }
+        SharedPreferences.Editor edit = prefs.edit().putBoolean("focus", !focus);
+        if (focus && inSchedule()) {
+            // Ended early: stay off until today's scheduled time is over.
+            Calendar now = Calendar.getInstance();
+            int minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
+            int left = (prefs.getInt("focusTo", 17 * 60) - minute + 24 * 60) % (24 * 60);
+            edit.putLong("focusSkip", System.currentTimeMillis() + left * 60_000L);
+        } else if (!focus) {
+            edit.remove("focusSkip");
+        }
+        edit.apply();
+        checkFocus();
+        toast(focus ? "Focus on: only your essential apps are shown" : "Focus off");
+    }
+
+    /** Your own six apps are never changed by focus mode, only covered. */
+    void checkFocus() {
+        boolean now = focusActive();
+        if (now == focus) return;
+        focus = now;
+        showScreenTime();
+        refresh();
+    }
+
+    private List<App> homeApps() {
+        if (!focus) return visibleFavourites();
+        Set<String> essential = essentials();
+        List<App> out = new ArrayList<>();
+        for (App app : visibleFavourites()) if (essential.contains(app.key)) out.add(app);
+        for (App app : apps) {
+            if (out.size() < MAX_FAVOURITES && essential.contains(app.key) && !out.contains(app)) out.add(app);
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------- app data
@@ -1023,14 +951,14 @@ public class HomeActivity extends Activity {
     private final Runnable reload = this::loadApps;
 
     /** Updates arrive in bursts, so wait for a pause, and do nothing at all until we're visible. */
-    private void appsChanged() {
+    void appsChanged() {
         appsChanged = true;
         root.removeCallbacks(reload);
         if (visible) root.postDelayed(reload, 500);
     }
 
     /** Reading labels is slow on phones with many apps, so do it off the main thread. */
-    private void loadApps() {
+    void loadApps() {
         appsChanged = false;
         final int id = ++loadId;
         new Thread(() -> {
@@ -1048,26 +976,28 @@ public class HomeActivity extends Activity {
         }).start();
     }
 
-    private void nameAndSort(List<App> list) {
-        for (App app : list) app.name = prefs.getString("name:" + app.key, app.originalName);
+    void nameAndSort(List<App> list) {
+        for (App app : list) {
+            app.name = prefs.getString("name:" + app.key, app.originalName);
+            app.searchName = app.name.toLowerCase(Locale.getDefault());
+        }
         Collator collator = Collator.getInstance();
         Collections.sort(list, (a, b) -> collator.compare(a.name, b.name));
     }
 
     /** Redraws whatever is on screen. The other screens are filled in when they open. */
-    private void refresh() {
+    void refresh() {
         showFavourites();
-        filter();
-        refreshSettings();
-        if (drawerOpen()) loadListIcons();
-    }
-
-    private void refreshSettings() {
-        if (settings.getVisibility() == View.VISIBLE) fillSettings();
+        updateScreenTime();
+        settings.refresh();
+        if (screen == DRAWER) {
+            filter();
+            loadListIcons();
+        }
     }
 
     /** First run: fill the home screen with the usual six, where the phone has them. */
-    private void addStarterApps() {
+    void addStarterApps() {
         if (apps.isEmpty()) return; // not loaded yet: saving now would leave the home screen empty for good
         Intent[] wanted = {
                 new Intent(Intent.ACTION_DIAL),
@@ -1086,7 +1016,7 @@ public class HomeActivity extends Activity {
         prefs.edit().putString("favourites", TextUtils.join("\n", keys)).apply();
     }
 
-    private App appFor(Intent intent) {
+    App appFor(Intent intent) {
         for (ResolveInfo match : getPackageManager().queryIntentActivities(intent, 0)) {
             for (App app : apps) {
                 if (app.component.getPackageName().equals(match.activityInfo.packageName)) return app;
@@ -1095,25 +1025,25 @@ public class HomeActivity extends Activity {
         return null;
     }
 
-    private App find(String key) {
+    App find(String key) {
         for (App app : apps) if (app.key.equals(key)) return app;
         return null;
     }
 
-    private List<String> favourites() {
+    List<String> favourites() {
         String saved = prefs.getString("favourites", "");
         return saved.isEmpty() ? new ArrayList<>()
                 : new ArrayList<>(Arrays.asList(saved.split("\n")));
     }
 
-    private void saveFavourites(List<String> keys) {
+    void saveFavourites(List<String> keys) {
         prefs.edit().putString("favourites", TextUtils.join("\n", keys)).apply();
         showFavourites();
-        refreshSettings();
+        settings.refresh();
     }
 
     /** Favourites that are installed right now. Others stay saved in case they come back. */
-    private List<App> visibleFavourites() {
+    List<App> visibleFavourites() {
         List<App> out = new ArrayList<>();
         for (String key : favourites()) {
             App app = find(key);
@@ -1122,26 +1052,26 @@ public class HomeActivity extends Activity {
         return out;
     }
 
-    private Set<String> hidden() {
+    Set<String> hidden() {
         return new HashSet<>(prefs.getStringSet("hidden", Collections.emptySet()));
     }
 
-    private void setHidden(App app, boolean hide) {
+    void setHidden(App app, boolean hide) {
         Set<String> hidden = hidden();
         if (hide) hidden.add(app.key); else hidden.remove(app.key);
         prefs.edit().putStringSet("hidden", hidden).apply();
-        filter();
-        refreshSettings();
+        if (screen == DRAWER) filter();
+        settings.refresh();
     }
 
     // ---------------------------------------------------------------- icons
 
     /** Draws an app's icon in the chosen style. Bitmaps use far less memory than icon drawables. */
-    private Bitmap drawIcon(App app, int size) {
+    private Bitmap drawIcon(App app, int size, boolean withTile) {
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         if (iconStyle() == LINE) {
-            drawTile(app, canvas, size);
+            drawLineIcon(app, canvas, size, withTile);
             return bitmap;
         }
         Drawable drawable = originalIcon(app);
@@ -1158,18 +1088,17 @@ public class HomeActivity extends Activity {
         return bitmap;
     }
 
-    /** A rounded tile holding our line drawing, else the app's own one-colour icon, else a letter. */
-    private void drawTile(App app, Canvas canvas, int size) {
+    /** Our line drawing, else the app's own one-colour icon, else a letter. */
+    private void drawLineIcon(App app, Canvas canvas, int size, boolean withTile) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(tileColour);
-        Path tile = new Path();
-        tile.addRoundRect(0, 0, size, size, size * 0.23f, size * 0.23f, Path.Direction.CW);
-        canvas.drawPath(tile, paint);
-
+        if (withTile) {
+            paint.setColor(ui.tile);
+            canvas.drawRoundRect(0, 0, size, size, size * 0.26f, size * 0.26f, paint);
+        }
         String picked = prefs.getString("icon:" + app.key, "");
         int line = lineIcon(app, picked);
         if (line != 0) {
-            drawGlyph(getDrawable(line), canvas, size, 0.7f);
+            drawGlyph(getDrawable(line), canvas, size, withTile ? 0.64f : 1);
             return;
         }
         if (Build.VERSION.SDK_INT >= 33 && !picked.equals(LETTER)) {
@@ -1177,16 +1106,15 @@ public class HomeActivity extends Activity {
             Drawable single = original instanceof AdaptiveIconDrawable
                     ? ((AdaptiveIconDrawable) original).getMonochrome() : null;
             if (single != null) {
-                canvas.clipPath(tile);
-                // These are drawn with a wide empty margin, so enlarge them past the tile.
-                drawGlyph(single, canvas, size, 1.35f);
+                // These are drawn with a wide empty margin, so enlarge them past the edge.
+                drawGlyph(single, canvas, size, withTile ? 1.2f : 1.75f);
                 return;
             }
         }
-        paint.setColor(onTileColour);
-        paint.setTextSize(size * 0.5f);
+        paint.setColor(ui.onTile);
+        paint.setTextSize(size * (withTile ? 0.5f : 0.86f));
         paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        paint.setTypeface(ui.font());
         String name = app.name.isEmpty() ? "?" : app.name;
         String letter = name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault());
         canvas.drawText(letter, size / 2f, size / 2f - (paint.ascent() + paint.descent()) / 2, paint);
@@ -1194,7 +1122,7 @@ public class HomeActivity extends Activity {
 
     private void drawGlyph(Drawable glyph, Canvas canvas, int size, float scale) {
         glyph = glyph.mutate();
-        glyph.setTint(onTileColour);
+        glyph.setTint(ui.onTile);
         int inset = Math.round(size * (1 - scale) / 2);
         glyph.setBounds(inset, inset, size - inset, size - inset);
         glyph.draw(canvas);
@@ -1219,7 +1147,7 @@ public class HomeActivity extends Activity {
         return drawable != null ? drawable : getPackageManager().getDefaultActivityIcon();
     }
 
-    private void loadListIcons() {
+    void loadListIcons() {
         final int id = ++iconLoadId;
         if (!prefs.getBoolean("listIcons", false)) return;
         List<App> all = new ArrayList<>(apps);
@@ -1228,7 +1156,7 @@ public class HomeActivity extends Activity {
             for (App app : all) {
                 if (id != iconLoadId) return;
                 if (app.listIcon != null) continue;
-                Bitmap icon = drawIcon(app, dp(36));
+                Bitmap icon = drawIcon(app, ui.dp(36), true);
                 drawn = true;
                 if (id == iconLoadId) app.listIcon = icon;
             }
@@ -1236,7 +1164,7 @@ public class HomeActivity extends Activity {
         }).start();
     }
 
-    private void changeIcon(App app) {
+    void changeIcon(App app) {
         String[] names = new String[LINE_ICONS.length + 2];
         names[0] = "Automatic";
         names[1] = LETTER;
@@ -1251,115 +1179,22 @@ public class HomeActivity extends Activity {
         }).show();
     }
 
-    // ---------------------------------------------------------------- home apps
-
-    private void showFavourites() {
-        rowShrink = 0;
-        if (clockView != null) clockView.shrink(0);
-        fillFavourites();
-        if (root.getHeight() == 0) return; // runs again once the screen size is known
-
-        // Short screens: make the rows smaller first, then the clock.
-        int over = homeOverflow();
-        if (over <= 0) return;
-        int rows = Math.max(1, favouritesView.getChildCount());
-        int most = layout() == GRID || layout() == ROW ? Math.max(0, homeIconSize() - dp(44)) : dp(14);
-        rowShrink = Math.min(most, (over + rows - 1) / rows);
-        fillFavourites();
-        over = homeOverflow();
-        if (over > 0 && clockView != null) clockView.shrink(over);
-    }
-
-    private int homeOverflow() {
-        home.measure(View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        home.requestLayout();
-        return home.getMeasuredHeight() - (root.getHeight() - barsHeight);
-    }
-
-    private void fillFavourites() {
-        favouritesView.removeAllViews();
-        List<App> favourites = visibleFavourites();
-        if (favourites.isEmpty()) {
-            TextView hint = row("Swipe up for your apps.\nHold one to add it here.\nHold empty space for settings.");
-            hint.setTextSize(16);
-            hint.setSingleLine(false);
-            hint.setTextColor(dimColour);
-            favouritesView.addView(hint, wrap());
-        } else if (layout() == GRID || layout() == ROW) {
-            int columns = layout() == ROW ? MAX_FAVOURITES : GRID_COLUMNS;
-            for (int start = 0; start < favourites.size(); start += columns) {
-                LinearLayout line = new LinearLayout(this);
-                for (int i = start; i < start + columns; i++) {
-                    // Empty cells keep the icons lined up when there are fewer than six.
-                    boolean filled = i < favourites.size();
-                    line.addView(filled ? iconCell(favourites.get(i)) : new View(this),
-                            new LinearLayout.LayoutParams(0, filled ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, 1));
-                }
-                favouritesView.addView(line, matchWidth());
-            }
-        } else {
-            for (App app : favourites) {
-                TextView view = row(app.name);
-                view.setPadding(0, dp(10) - rowShrink / 2, 0, dp(10) - rowShrink / 2);
-                makeAppButton(view, app);
-                favouritesView.addView(view, wrap());
-            }
-        }
-    }
-
-    private View iconCell(App app) {
-        LinearLayout cell = column();
-        cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(0, dp(10), 0, dp(10));
-        cell.setContentDescription(app.name);
-
-        ImageView image = new ImageView(this);
-        int size = homeIconSize();
-        if (app.icon == null) app.icon = drawIcon(app, size);
-        image.setImageBitmap(app.icon);
-        if (motion()) {
-            image.setDuplicateParentStateEnabled(true);
-            image.setStateListAnimator(AnimatorInflater.loadStateListAnimator(this, R.animator.press));
-        }
-        cell.addView(image, new LinearLayout.LayoutParams(size - rowShrink, size - rowShrink));
-
-        if (layout() == GRID && prefs.getBoolean("names", false)) {
-            TextView name = row(app.name);
-            name.setTextSize(13);
-            name.setPadding(dp(4), dp(8), dp(4), 0);
-            cell.addView(name, wrap());
-        }
-        makeAppButton(cell, app);
-        return cell;
-    }
-
-    /** In pixels, kept small enough that the icons never touch on narrow screens. */
-    private int homeIconSize() {
-        int choice = choice("iconSize", 1, SIZES);
-        int size = iconStyle() == LINE ? TILE_SIZES[choice] : ICON_SIZES[choice];
-        int columns = layout() == ROW ? MAX_FAVOURITES : GRID_COLUMNS;
-        int cell = (getResources().getDisplayMetrics().widthPixels - dp(2 * HOME_MARGIN)) / columns;
-        return Math.min(dp(size), cell - dp(8));
-    }
-
-    private void makeAppButton(View view, App app) {
-        view.setOnClickListener(v -> launch(app, v instanceof ViewGroup ? ((ViewGroup) v).getChildAt(0) : v));
-        view.setOnLongClickListener(v -> {
-            showAppMenu(app);
-            return true;
-        });
-    }
-
     // ---------------------------------------------------------------- app menu
 
-    private void showAppMenu(App app) {
+    void showAppMenu(App app) {
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         List<App> visible = visibleFavourites();
         int position = visible.indexOf(app);
 
         if (position >= 0) {
+            labels.add("Replace");
+            actions.add(() -> pickApp("Replace " + app.name, other -> {
+                List<String> keys = favourites();
+                keys.remove(other.key);
+                keys.set(keys.indexOf(app.key), other.key);
+                saveFavourites(keys);
+            }));
             labels.add("Remove from home");
             actions.add(() -> {
                 List<String> keys = favourites();
@@ -1407,6 +1242,10 @@ public class HomeActivity extends Activity {
             boolean isHidden = hidden().contains(app.key);
             labels.add(isHidden ? "Unhide" : "Hide from list");
             actions.add(() -> setHidden(app, !isHidden));
+            if (prefs.getBoolean("usage", false) && Usage.allowed(this)) {
+                labels.add("Daily limit");
+                actions.add(() -> chooseLimit(app));
+            }
         }
         labels.add("App info");
         actions.add(() -> open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(app))));
@@ -1424,106 +1263,421 @@ public class HomeActivity extends Activity {
         saveFavourites(keys);
     }
 
-    // ---------------------------------------------------------------- app list
+    interface AppChoice { void picked(App app); }
+
+    void pickApp(String title, AppChoice choice) {
+        List<App> shown = new ArrayList<>(apps);
+        String[] names = new String[shown.size()];
+        for (int i = 0; i < names.length; i++) names[i] = shown.get(i).name;
+        dialog(title).setItems(names, (d, which) -> choice.picked(shown.get(which))).show();
+    }
+
+    void chooseLimit(App app) {
+        int[] minutes = {0, 15, 30, 45, 60, 90, 120, 180};
+        String[] names = new String[minutes.length];
+        int current = -1;
+        for (int i = 0; i < minutes.length; i++) {
+            names[i] = i == 0 ? "No limit" : Usage.format(minutes[i] * 60_000L) + " a day";
+            if (minutes[i] == prefs.getInt("limit:" + app.pack(), 0)) current = i;
+        }
+        dialog("Daily limit for " + app.name).setSingleChoiceItems(names, current, (d, which) -> {
+            d.dismiss();
+            SharedPreferences.Editor edit = prefs.edit();
+            if (which == 0) edit.remove("limit:" + app.pack());
+            else edit.putInt("limit:" + app.pack(), minutes[which]);
+            edit.apply();
+            settings.refresh();
+        }).show();
+    }
+
+    void chooseHomeApps() {
+        List<App> shown = new ArrayList<>(apps);
+        List<App> chosen = visibleFavourites();
+        String[] names = new String[shown.size()];
+        boolean[] ticked = new boolean[shown.size()];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = shown.get(i).name;
+            ticked[i] = chosen.contains(shown.get(i));
+        }
+        dialog("Pick up to " + MAX_FAVOURITES + " apps")
+                .setMultiChoiceItems(names, ticked, (d, which, on) -> {
+                    if (on && chosen.size() >= MAX_FAVOURITES) {
+                        ticked[which] = false;
+                        ((AlertDialog) d).getListView().setItemChecked(which, false);
+                        toast("That's " + MAX_FAVOURITES + ". Untick one first.");
+                    } else if (on) {
+                        chosen.add(shown.get(which));
+                    } else {
+                        chosen.remove(shown.get(which));
+                    }
+                })
+                .setPositiveButton("Save", (d, w) -> {
+                    List<String> keys = new ArrayList<>();
+                    for (App app : chosen) keys.add(app.key);
+                    saveFavourites(keys);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    void showHiddenApps() {
+        Set<String> keys = hidden();
+        List<App> hiddenApps = new ArrayList<>();
+        for (App app : apps) if (keys.contains(app.key)) hiddenApps.add(app);
+        if (hiddenApps.isEmpty()) {
+            toast("Hold an app in the list to hide it");
+            return;
+        }
+        String[] names = new String[hiddenApps.size()];
+        for (int i = 0; i < names.length; i++) names[i] = hiddenApps.get(i).name;
+        dialog("Tap to unhide")
+                .setItems(names, (d, which) -> setHidden(hiddenApps.get(which), false))
+                .show();
+    }
+
+    // ---------------------------------------------------------------- app list and search
+
+    private void buildDrawer() {
+        drawer = ui.column();
+        drawer.setPadding(ui.dp(MARGIN), ui.dp(16), ui.dp(MARGIN), 0);
+        drawer.setClickable(true);
+
+        LinearLayout bar = ui.bar();
+        bar.setBackground(ui.shape(ui.surface, 28));
+        bar.setPadding(ui.dp(22), 0, ui.dp(16), 0);
+        LinearLayout.LayoutParams size = ui.size(22, 22);
+        size.setMarginEnd(ui.dp(14));
+        bar.addView(ui.icon(R.drawable.line_search, ui.text), size);
+        search = new EditText(new ContextThemeWrapper(this, ui.light() ? R.style.PlainLight : R.style.Plain));
+        search.setHintTextColor(ui.dim);
+        search.setTextColor(ui.text);
+        search.setTextSize(17);
+        search.setTypeface(ui.font());
+        search.setBackground(null);
+        search.setSingleLine(true);
+        search.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        search.setOnEditorActionListener((v, action, event) -> {
+            if (search.length() == 0) return true;
+            for (int i = 0; i < results.size(); i++) {
+                if (results.get(i) instanceof Header) continue;
+                openResult(results.get(i), list.getChildAt(i));
+                break;
+            }
+            return true;
+        });
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(Editable s) {
+                if (screen != DRAWER) return;
+                filter();
+                list.setSelection(0);
+            }
+        });
+        bar.addView(search, new LinearLayout.LayoutParams(0, ui.dp(55), 1));
+        drawer.addView(bar, Ui.wide());
+        signs = ui.bar();
+        signs.setPadding(0, ui.dp(10), 0, 0);
+        String[] shown = {"+", "−", "×", "÷", "(", ")"}, typed = {"+", "-", "*", "/", "(", ")"};
+        for (int i = 0; i < shown.length; i++) {
+            String sign = typed[i];
+            TextView key = ui.text(shown[i], 22, ui.text);
+            key.setGravity(Gravity.CENTER);
+            key.setBackground(ui.pressable(ui.surface, 16));
+            key.setOnClickListener(v -> {
+                ui.tick(v);
+                int at = Math.max(0, search.getSelectionEnd());
+                search.getText().insert(at, sign);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ui.dp(46), 1);
+            params.setMargins(ui.dp(3), 0, ui.dp(3), 0);
+            signs.addView(key, params);
+        }
+        drawer.addView(signs, Ui.wide());
+
+        adapter = new AppAdapter();
+        list = new ListView(this);
+        list.setDivider(null);
+        list.setVerticalScrollBarEnabled(false);
+        list.setFocusableInTouchMode(true);
+        list.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), 0);
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((parent, v, position, id) -> openResult(results.get(position), v));
+        list.setOnItemLongClickListener((parent, v, position, id) -> {
+            if (!(results.get(position) instanceof App)) return false;
+            showAppMenu((App) results.get(position));
+            return true;
+        });
+        drawer.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(drawer, fill());
+    }
 
     private void filter() {
         String query = search.getText().toString().trim().toLowerCase(Locale.getDefault());
         Set<String> hidden = hidden();
-        List<App> starts = new ArrayList<>();
+        Set<String> essential = focus ? essentials() : null;
         List<App> wordStarts = new ArrayList<>();
         List<App> contains = new ArrayList<>();
+        results.clear();
+        if (query.isEmpty()) {
+            if (signs.getVisibility() == View.VISIBLE) { // just sums, no list of apps behind them
+                adapter.notifyDataSetChanged();
+                return;
+            }
+            addRecent(hidden, essential);
+        } else if (prefs.getBoolean("calculator", true)) {
+            String answer = Calculator.solve(query);
+            if (answer != null) results.add(new Sum(answer));
+        }
         for (App app : apps) {
             if (hidden.contains(app.key)) continue;
-            String name = app.name.toLowerCase(Locale.getDefault());
-            if (name.startsWith(query)) starts.add(app);
-            else if (name.contains(" " + query)) wordStarts.add(app);
-            else if (name.contains(query)) contains.add(app);
+            if (essential != null && !essential.contains(app.key) && !isLauncher(app)) continue;
+            if (app.searchName.startsWith(query)) results.add(app);
+            else if (app.searchName.contains(" " + query)) wordStarts.add(app);
+            else if (app.searchName.contains(query)) contains.add(app);
         }
-        results.clear();
-        results.addAll(starts);
         results.addAll(wordStarts);
         results.addAll(contains);
+        if (!query.isEmpty()) {
+            int found = 0;
+            for (ContactsPage.Person person : people) {
+                String name = person.name.toLowerCase(Locale.getDefault());
+                if (!name.startsWith(query) && !name.contains(" " + query)) continue;
+                if (found == 0) results.add(new Header("Contacts"));
+                results.add(person);
+                if (++found == 6) break;
+            }
+        }
         adapter.notifyDataSetChanged();
+    }
+
+    private void addRecent(Set<String> hidden, Set<String> essential) {
+        if (!prefs.getBoolean("showRecent", true)) return;
+        List<App> shown = new ArrayList<>();
+        for (String key : recent.getString("apps", "").split("\n")) {
+            App app = find(key);
+            if (app != null && !hidden.contains(key) && (essential == null || essential.contains(key))) shown.add(app);
+        }
+        if (shown.isEmpty()) return;
+        results.add(new Header("Recent"));
+        results.addAll(shown.subList(0, Math.min(4, shown.size())));
+        results.add(new Header("All apps"));
+    }
+
+    private void remember(App app) {
+        if (!prefs.getBoolean("showRecent", true)) return;
+        List<String> keys = new ArrayList<>(Arrays.asList(recent.getString("apps", "").split("\n")));
+        keys.remove(app.key);
+        keys.remove("");
+        keys.add(0, app.key);
+        recent.edit().putString("apps", TextUtils.join("\n", keys.subList(0, Math.min(8, keys.size())))).apply();
+    }
+
+    void forgetRecent() {
+        recent.edit().clear().apply();
+    }
+
+    private void openResult(Object result, View from) {
+        if (result instanceof App) {
+            launch((App) result, from);
+        } else if (result instanceof ContactsPage.Person) {
+            contacts.showActions((ContactsPage.Person) result);
+        } else if (result instanceof Sum) {
+            ((ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE))
+                    .setPrimaryClip(ClipData.newPlainText("Answer", ((Sum) result).answer));
+            if (Build.VERSION.SDK_INT < 33) toast("Copied"); // newer versions say so themselves
+        }
     }
 
     private class AppAdapter extends BaseAdapter {
         @Override public int getCount() { return results.size(); }
         @Override public Object getItem(int i) { return results.get(i); }
         @Override public long getItemId(int i) { return i; }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int i) { return results.get(i) instanceof Header ? 0 : 1; }
+        @Override public boolean areAllItemsEnabled() { return false; }
+        @Override public boolean isEnabled(int i) { return !(results.get(i) instanceof Header); }
 
         @Override
         public View getView(int i, View recycled, ViewGroup parent) {
+            Object item = results.get(i);
+            if (item instanceof Header) {
+                TextView header = (TextView) recycled;
+                if (header == null) {
+                    header = ui.text("", 14, ui.dim);
+                    header.setPadding(0, ui.dp(16), 0, ui.dp(4));
+                }
+                header.setText(((Header) item).text);
+                return header;
+            }
             LinearLayout line = (LinearLayout) recycled;
             if (line == null) {
-                line = new LinearLayout(HomeActivity.this);
-                line.setGravity(Gravity.CENTER_VERTICAL);
-                ImageView image = new ImageView(HomeActivity.this);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(36), dp(36));
-                params.setMarginEnd(dp(16));
-                line.addView(image, params);
-                line.addView(row(""), wrap());
-                image.setVisibility(prefs.getBoolean("listIcons", false) ? View.VISIBLE : View.GONE);
+                line = ui.bar();
+                line.setMinimumHeight(ui.dp(52));
+                LinearLayout.LayoutParams size = ui.size(36, 36);
+                size.setMarginEnd(ui.dp(16));
+                line.addView(new ImageView(HomeActivity.this), size);
+                line.addView(ui.text("", 21, ui.text), Ui.weight(1));
             }
-            App app = results.get(i);
-            ((ImageView) line.getChildAt(0)).setImageBitmap(app.listIcon);
-            ((TextView) line.getChildAt(1)).setText(app.name);
+            ImageView image = (ImageView) line.getChildAt(0);
+            String name;
+            if (item instanceof App) {
+                name = ((App) item).name;
+                image.setImageTintList(null);
+                image.setPadding(0, 0, 0, 0);
+                image.setImageBitmap(((App) item).listIcon);
+                image.setVisibility(prefs.getBoolean("listIcons", false) ? View.VISIBLE : View.GONE);
+            } else {
+                boolean person = item instanceof ContactsPage.Person;
+                name = person ? ((ContactsPage.Person) item).name : "= " + ((Sum) item).answer;
+                image.setImageResource(person ? R.drawable.line_contacts : R.drawable.line_calculator);
+                image.setImageTintList(ColorStateList.valueOf(ui.text));
+                image.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
+                image.setVisibility(View.VISIBLE);
+            }
+            ((TextView) line.getChildAt(1)).setText(name);
             return line;
         }
     }
 
     // ---------------------------------------------------------------- gestures
 
+    static final String[] GESTURES = {"up", "down", "left", "right", "double"};
+    static final String[] ACTIONS = {"none", "apps", "search", "notifications", "contacts", "focus", "settings"};
+    static final String[] ACTION_NAMES = {"Nothing", "All apps", "Search", "Notifications", "Favourite contacts",
+            "Focus mode", "Launcher settings"};
+
+    /** One of ACTIONS, or "app:" and an app's key. */
+    String gesture(String which) {
+        String fallback = which.equals("up") ? "apps" : which.equals("down") ? "notifications" : "none";
+        if (which.equals("left") || which.equals("right")) {
+            // Shortcuts chosen in older versions.
+            String app = prefs.getString(which.equals("left") ? "swipeLeft" : "swipeRight", "");
+            fallback = !app.isEmpty() ? "app:" + app : which.equals("right") ? "contacts" : "none";
+        }
+        return prefs.getString("gesture:" + which, fallback);
+    }
+
+    private void act(String action) {
+        switch (action) {
+            case "none": break;
+            case "apps": showDrawer(prefs.getBoolean("keyboard", true), false); break;
+            case "search": showDrawer(true, false); break;
+            case "notifications": openNotifications(); break;
+            case "contacts": showContacts(); break;
+            case "focus": toggleFocus(); break;
+            case "settings": showSettings(""); break;
+            default:
+                App app = find(action.substring(4));
+                if (app != null) launch(app, null);
+        }
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            swallowTouches = false;
+        int type = event.getActionMasked();
+        if (type == MotionEvent.ACTION_DOWN) {
+            swallowTouches = dragging = false;
+            downX = event.getX();
+            downY = event.getY();
             listWasAtTop = !list.canScrollVertically(-1);
         }
+        if (dragging) {
+            drag(event, type);
+            return true;
+        }
         if (swallowTouches) return true;
+        if (type == MotionEvent.ACTION_MOVE && startsDrag(event)) {
+            dragging = true;
+            contacts.shown();
+            home.setVisibility(View.VISIBLE);
+            contacts.view.setVisibility(View.VISIBLE);
+            cancelTouch(event);
+            drag(event, type);
+            return true;
+        }
         gestures.onTouchEvent(event);
         if (swallowTouches) {
-            // This became a swipe: whatever was under the finger must not also be tapped or held.
-            MotionEvent cancel = MotionEvent.obtain(event);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            super.dispatchTouchEvent(cancel);
-            cancel.recycle();
+            cancelTouch(event);
             return true;
         }
         return super.dispatchTouchEvent(event);
     }
 
+    /** This became a swipe: whatever was under the finger must not also be tapped or held. */
+    private void cancelTouch(MotionEvent event) {
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+    }
+
+    /** Swiping between the two pages follows the finger. */
+    private boolean startsDrag(MotionEvent event) {
+        float x = event.getX() - downX, y = event.getY() - downY;
+        if (Math.abs(x) < ui.dp(16) || Math.abs(x) < 1.5f * Math.abs(y)) return false;
+        return screen == HOME && x > 0 && gesture("right").equals("contacts") || screen == CONTACTS && x < 0;
+    }
+
+    private void drag(MotionEvent event, int type) {
+        float width = root.getWidth();
+        float moved = event.getX() - downX;
+        moved = screen == HOME ? Math.max(0, Math.min(width, moved)) : Math.max(-width, Math.min(0, moved));
+        boolean ended = type == MotionEvent.ACTION_UP || type == MotionEvent.ACTION_CANCEL;
+        if (!ended) {
+            home.setTranslationX(screen == HOME ? moved : width + moved);
+            contacts.view.setTranslationX(screen == HOME ? moved - width : moved);
+            return;
+        }
+        dragging = false;
+        long time = Math.max(1, event.getEventTime() - event.getDownTime());
+        boolean quick = Math.abs(moved) / time * 1000 > ui.dp(500);
+        boolean turn = type == MotionEvent.ACTION_UP && (Math.abs(moved) > width * 0.35f || quick && Math.abs(moved) > ui.dp(32));
+        int target = turn ? (screen == HOME ? CONTACTS : HOME) : screen;
+        if (ui.motionLevel() == 0) {
+            show(target);
+            return;
+        }
+        screen = target;
+        DecelerateInterpolator slow = new DecelerateInterpolator(1.6f);
+        home.animate().translationX(target == HOME ? 0 : width).setDuration(ui.duration()).setInterpolator(slow);
+        contacts.view.animate().translationX(target == HOME ? -width : 0).setDuration(ui.duration())
+                .setInterpolator(slow).withEndAction(() -> {
+                    if (screen == target && !dragging) show(target);
+                });
+    }
+
     private class Swipes extends GestureDetector.SimpleOnGestureListener {
         @Override
         public boolean onScroll(MotionEvent start, MotionEvent now, float stepX, float stepY) {
-            if (start == null || swallowTouches || settings.getVisibility() == View.VISIBLE) return false;
+            if (start == null || swallowTouches || screen == SETTINGS) return false;
             float x = now.getX() - start.getX();
             float y = now.getY() - start.getY();
             boolean sideways = Math.abs(x) > Math.abs(y);
-
-            if (drawerOpen()) {
-                if (!sideways && listWasAtTop && y > dp(80)) {
+            if (screen == DRAWER) {
+                if (!sideways && listWasAtTop && y > ui.dp(80)) {
                     swallowTouches = true;
                     showHome();
                 }
-            } else if (sideways) {
-                App app = find(prefs.getString(x < 0 ? "swipeLeft" : "swipeRight", ""));
-                if (app != null && Math.abs(x) > dp(64)) {
-                    swallowTouches = true;
-                    launch(app, null);
-                }
-            } else if (y < -dp(32)) {
-                swallowTouches = true;
-                showDrawer(prefs.getBoolean("keyboard", true));
-            } else if (y > dp(32)) {
-                swallowTouches = true;
-                openNotifications();
+                return swallowTouches;
             }
-            return swallowTouches;
+            if (Math.abs(sideways ? x : y) < ui.dp(sideways ? 64 : 32)) return false;
+            String action = gesture(sideways ? (x < 0 ? "left" : "right") : y < 0 ? "up" : "down");
+            if (action.equals("none") || sideways && screen == CONTACTS) return false;
+            swallowTouches = true;
+            act(action);
+            return true;
+        }
+
+        @Override
+        public boolean onDoubleTap(MotionEvent event) {
+            if (screen == HOME) act(gesture("double"));
+            return false;
         }
     }
 
     /** Android has no public call for this; if a phone blocks it, the swipe does nothing. */
-    private void openNotifications() {
+    void openNotifications() {
         try {
             Object statusBar = getSystemService("statusbar");
             Class.forName("android.app.StatusBarManager")
@@ -1532,28 +1686,52 @@ public class HomeActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- helpers
+    // ---------------------------------------------------------------- opening apps
 
-    private boolean isLauncher(App app) {
+    boolean isLauncher(App app) {
         return app.component.getPackageName().equals(getPackageName());
     }
 
-    /** Opens an app, growing out of the icon or name that was touched when there is one. */
-    private void launch(App app, View from) {
+    void launch(App app, View from) {
         if (isLauncher(app)) {
-            showSettings();
+            showSettings("");
             return;
         }
+        int limit = prefs.getInt("limit:" + app.pack(), 0);
+        if (limit == 0 || !prefs.getBoolean("usage", false) || !Usage.allowed(this)) {
+            start(app, from);
+            return;
+        }
+        new Thread(() -> {
+            Usage.AppTime used = Usage.read(this).today.get(app.pack());
+            runOnUiThread(() -> {
+                if (used == null || used.millis < limit * 60_000L) {
+                    start(app, from);
+                    return;
+                }
+                dialog("Daily limit reached")
+                        .setMessage("You've used " + app.name + " for " + Usage.format(used.millis)
+                                + " today. Your limit is " + Usage.format(limit * 60_000L) + ".")
+                        .setPositiveButton("Not now", null)
+                        .setNegativeButton("Open anyway", (d, w) -> start(app, from))
+                        .show();
+            });
+        }).start();
+    }
+
+    /** Opens an app, growing out of whatever was touched when there is something. */
+    private void start(App app, View from) {
         try {
-            Bundle options = from == null || !motion() ? null : ActivityOptions.makeClipRevealAnimation(
+            Bundle options = from == null || ui.motionLevel() == 0 ? null : ActivityOptions.makeClipRevealAnimation(
                     from, 0, 0, from.getWidth(), from.getHeight()).toBundle();
             launcherApps.startMainActivity(app.component, user, null, options);
+            remember(app);
         } catch (RuntimeException e) {
             toast("Can't open " + app.name);
         }
     }
 
-    private void open(Intent intent) {
+    void open(Intent intent) {
         try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (RuntimeException e) {
@@ -1561,18 +1739,47 @@ public class HomeActivity extends Activity {
         }
     }
 
-    private Uri packageUri(App app) {
+    Uri packageUri(App app) {
         return Uri.fromParts("package", app.component.getPackageName(), null);
     }
 
-    private AlertDialog.Builder dialog(String title) {
-        return new AlertDialog.Builder(this, light() ? R.style.DialogLight : R.style.DialogDark)
+    // ---------------------------------------------------------------- helpers
+
+    /** Draw behind the system bars, but keep content clear of them and the keyboard. */
+    @SuppressWarnings("deprecation")
+    private void applyInsets() {
+        // Otherwise Android tints the button bar grey.
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) root.post(this::showFavourites);
+        });
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int bars = insets.getStableInsetTop() + insets.getStableInsetBottom();
+            if (bars != barsHeight) {
+                barsHeight = bars;
+                root.post(this::showFavourites);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets i = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+            } else {
+                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+    }
+
+    AlertDialog.Builder dialog(String title) {
+        return new AlertDialog.Builder(this, ui.light() ? R.style.DialogLight : R.style.DialogDark)
                 .setTitle(title);
     }
 
-    private interface TextResult { void accept(String text); }
+    interface TextResult { void accept(String text); }
 
-    private void askForText(String title, String current, String hint, TextResult result) {
+    void askForText(String title, String current, String hint, TextResult result) {
         AlertDialog.Builder builder = dialog(title);
         EditText input = new EditText(builder.getContext());
         input.setText(current);
@@ -1580,7 +1787,7 @@ public class HomeActivity extends Activity {
         input.setSingleLine(true);
         input.selectAll();
         FrameLayout box = new FrameLayout(this);
-        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
         box.addView(input);
         builder.setView(box)
                 .setPositiveButton("Save", (d, w) -> result.accept(input.getText().toString().trim()))
@@ -1588,45 +1795,12 @@ public class HomeActivity extends Activity {
                 .show();
     }
 
-    private LinearLayout column() {
-        LinearLayout view = new LinearLayout(this);
-        view.setOrientation(LinearLayout.VERTICAL);
-        return view;
-    }
-
-    private TextView row(String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(textSize());
-        view.setTextColor(textColour);
-        view.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-        view.setSingleLine(true);
-        view.setEllipsize(TextUtils.TruncateAt.END);
-        view.setGravity(Gravity.CENTER_VERTICAL);
-        view.setPadding(0, dp(10), 0, dp(10));
-        return view;
-    }
-
-    private InputMethodManager keyboard() {
+    InputMethodManager keyboard() {
         return (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
     }
 
-    private void toast(String message) {
+    void toast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-    }
-
-    private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private static LinearLayout.LayoutParams wrap() {
-        return new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    }
-
-    private static LinearLayout.LayoutParams matchWidth() {
-        return new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
     private static FrameLayout.LayoutParams fill() {
