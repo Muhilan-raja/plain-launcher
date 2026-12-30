@@ -62,6 +62,7 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.lang.ref.WeakReference;
 import java.text.Collator;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -185,6 +186,9 @@ public class HomeActivity extends Activity {
     private String screenTime;
     private long screenTimeRead;
 
+    /** The one copy that should exist. Weak, so it never keeps a closed screen in memory. */
+    private static WeakReference<HomeActivity> latest = new WeakReference<>(null);
+
     private FrameLayout root;
     int screen = HOME;
     LinearLayout home;
@@ -225,6 +229,11 @@ public class HomeActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Android treats "the home app" and "an app opened from its icon" differently, which could leave
+        // two complete copies of this screen in memory. The newest one replaces the other.
+        HomeActivity other = latest.get();
+        if (other != null && !other.isFinishing() && !other.isDestroyed()) other.finishAndRemoveTask();
+        latest = new WeakReference<>(this);
         prefs = getSharedPreferences("plain", MODE_PRIVATE);
         recent = getSharedPreferences("recent", MODE_PRIVATE);
         ui = new Ui(this, prefs);
@@ -1151,7 +1160,7 @@ public class HomeActivity extends Activity {
             drawLineIcon(app, canvas, size, withTile);
             return bitmap;
         }
-        Drawable drawable = originalIcon(app);
+        Drawable drawable = originalIcon(app, size);
         if (iconStyle() == GREYSCALE) {
             ColorMatrix grey = new ColorMatrix();
             grey.setSaturation(0);
@@ -1179,7 +1188,7 @@ public class HomeActivity extends Activity {
             return;
         }
         if (Build.VERSION.SDK_INT >= 33 && !picked.equals(LETTER)) {
-            Drawable original = originalIcon(app);
+            Drawable original = originalIcon(app, size);
             Drawable single = original instanceof AdaptiveIconDrawable
                     ? ((AdaptiveIconDrawable) original).getMonochrome() : null;
             if (single != null) {
@@ -1219,8 +1228,12 @@ public class HomeActivity extends Activity {
         return 0;
     }
 
-    private Drawable originalIcon(App app) {
-        Drawable drawable = app.info.getIcon(0);
+    private Drawable originalIcon(App app, int size) {
+        // Full-size icons can take over a megabyte each. The visible part is two thirds of the picture,
+        // drawn on a 72 dp grid, so this asks for the smallest version that is still sharp.
+        int wanted = Math.round(size * 1.3f * 160 / 72);
+        int density = wanted <= 240 ? 240 : wanted <= 320 ? 320 : wanted <= 480 ? 480 : 640;
+        Drawable drawable = app.info.getIcon(density);
         return drawable != null ? drawable : getPackageManager().getDefaultActivityIcon();
     }
 

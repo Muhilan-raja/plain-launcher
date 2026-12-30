@@ -79,7 +79,8 @@ public class NoteReminder extends BroadcastReceiver {
                 .setSmallIcon(R.drawable.line_notes)
                 .setContentTitle(text)
                 .setContentText("Reminder from Plain")
-                .setContentIntent(PendingIntent.getActivity(context, 1, new Intent(context, HomeActivity.class)
+                .setContentIntent(PendingIntent.getActivity(context, 1, new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME).setClass(context, HomeActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE))
                 .setAutoCancel(true)
                 .build());

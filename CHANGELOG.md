@@ -2,6 +2,11 @@
 
 Every version of Plain, and what improved. Each one is tagged in this repository.
 
+## 6.4: lighter on memory
+
+- App icons are loaded at the size they are shown, so opening the app list the first time needs less memory
+- A safeguard makes sure only one copy of the home screen is ever kept in memory
+
 ## 6.3: about and permissions
 
 - About names the developer, with a link to GitHub
