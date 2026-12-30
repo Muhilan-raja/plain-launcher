@@ -9,6 +9,11 @@
     <!-- "Uninstall" in the app menu. Android still asks for confirmation. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
+    <!-- Optional, for "Track app usage". Only works once allowed in Android's own settings. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- Optional, for break reminders. Asked for only when they are turned on. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Android 11+ hides other apps unless we say which ones we need to see. -->
     <queries>
         <intent>
@@ -38,5 +43,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name=".BreakReminder" android:exported="false" />
     </application>
 </manifest>

@@ -5,6 +5,7 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -69,9 +70,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -192,6 +195,8 @@ public class HomeActivity extends Activity {
     private int barsHeight;
     /** How much smaller each home row has to be, in pixels, for everything to fit on a short screen. */
     private int rowShrink;
+    /** The settings screen is showing today's usage instead of the settings. */
+    private boolean usageOpen;
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -228,6 +233,8 @@ public class HomeActivity extends Activity {
         watchBattery();
         if (home.getVisibility() == View.VISIBLE) popIcons();
         if (appsChanged) loadApps();
+        BreakReminder.homeShown(this);
+        refreshSettings(); // a permission may just have been given
     }
 
     /** Only listens while the level is actually on screen. */
@@ -256,6 +263,7 @@ public class HomeActivity extends Activity {
         unregisterReceiver(timeReceiver);
         watchBattery();
         root.removeCallbacks(reload);
+        BreakReminder.homeLeft(this);
         if (drawerOpen()) showHome();
     }
 
@@ -281,6 +289,10 @@ public class HomeActivity extends Activity {
     /** Back returns to the home screen; on the home screen it does nothing. */
     @Override
     public void onBackPressed() {
+        if (usageOpen && settings.getVisibility() == View.VISIBLE) {
+            showSettings();
+            return;
+        }
         showHome();
     }
 
@@ -431,6 +443,7 @@ public class HomeActivity extends Activity {
 
     private void showSettings() {
         if (drawerOpen()) keyboard().hideSoftInputFromWindow(search.getWindowToken(), 0);
+        usageOpen = false;
         fillSettings();
         settings.scrollTo(0, 0);
         show(settings);
@@ -675,6 +688,7 @@ public class HomeActivity extends Activity {
     }
 
     private void fillSettings() {
+        if (usageOpen) return;
         settingsRows.removeAllViews();
         TextView title = row("Launcher settings");
         title.setTextSize(30);
@@ -714,6 +728,29 @@ public class HomeActivity extends Activity {
         switchSetting("Icons in the list", "listIcons", false);
         switchSetting("Open keyboard straight away", "keyboard", true);
         setting("Hidden apps", String.valueOf(hidden().size()), this::showHiddenApps);
+
+        heading("Wellbeing");
+        boolean tracking = prefs.getBoolean("usage", false);
+        boolean allowed = tracking && Usage.allowed(this);
+        setting("Track app usage", !tracking ? "Off" : allowed ? "On" : "Needs access", () -> {
+            if (tracking && !allowed) {
+                askForUsageAccess();
+                return;
+            }
+            prefs.edit().putBoolean("usage", !tracking).apply();
+            fillSettings();
+            if (!tracking && !Usage.allowed(this)) askForUsageAccess();
+        });
+        if (allowed) {
+            setting("Today's usage", null, this::showUsage);
+            int minutes = BreakReminder.minutes(this);
+            boolean muted = minutes > 0 && !notifications().areNotificationsEnabled();
+            setting("Remind me to take a break", minutes == 0 ? "Off" : muted ? "Notifications off"
+                    : "After " + minutes + " min", muted ? this::askForNotifications : this::chooseBreak);
+            if (minutes > 0) {
+                setting("Apps without reminders", String.valueOf(breakSkip().size()), this::chooseBreakSkip);
+            }
+        }
 
         heading("Gestures");
         swipeSetting("Swipe left opens", "swipeLeft");
@@ -846,6 +883,131 @@ public class HomeActivity extends Activity {
             prefs.edit().putString("note", text).apply();
             rebuild();
         });
+    }
+
+    // ---------------------------------------------------------------- wellbeing
+
+    private void askForUsageAccess() {
+        dialog("Allow usage access")
+                .setMessage("Android keeps a log of which apps are open. To show your usage, Plain needs "
+                        + "permission to read it.\n\nChoose Plain on the next screen and allow it. "
+                        + "The information stays on this phone.")
+                .setPositiveButton("Open settings", (d, w) -> open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)))
+                .setNegativeButton("Not now", null)
+                .show();
+    }
+
+    private void askForNotifications() {
+        if (Build.VERSION.SDK_INT >= 33
+                && !prefs.getBoolean("askedNotifications", false)) {
+            prefs.edit().putBoolean("askedNotifications", true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 0);
+        } else {
+            open(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        refreshSettings();
+    }
+
+    private void chooseBreak() {
+        int[] minutes = {0, 15, 30, 45, 60, 90};
+        String[] names = new String[minutes.length];
+        int current = -1;
+        for (int i = 0; i < minutes.length; i++) {
+            names[i] = i == 0 ? "Off" : "After " + minutes[i] + " minutes in one app";
+            if (minutes[i] == BreakReminder.minutes(this)) current = i;
+        }
+        dialog("Remind me to take a break").setSingleChoiceItems(names, current, (d, which) -> {
+            d.dismiss();
+            prefs.edit().putInt("breakMinutes", minutes[which]).apply();
+            fillSettings();
+            if (which > 0 && !notifications().areNotificationsEnabled()) askForNotifications();
+        }).show();
+    }
+
+    private Set<String> breakSkip() {
+        return new HashSet<>(prefs.getStringSet("breakSkip", Collections.emptySet()));
+    }
+
+    private void chooseBreakSkip() {
+        List<App> shown = new ArrayList<>(apps);
+        Set<String> skip = breakSkip();
+        String[] names = new String[shown.size()];
+        boolean[] ticked = new boolean[shown.size()];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = shown.get(i).name;
+            ticked[i] = skip.contains(shown.get(i).component.getPackageName());
+        }
+        dialog("Never remind me in")
+                .setMultiChoiceItems(names, ticked, (d, which, on) -> {
+                    String app = shown.get(which).component.getPackageName();
+                    if (on) skip.add(app); else skip.remove(app);
+                })
+                .setPositiveButton("Save", (d, w) -> {
+                    prefs.edit().putStringSet("breakSkip", skip).apply();
+                    fillSettings();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showUsage() {
+        usageOpen = true;
+        new Thread(() -> {
+            Usage usage = Usage.read(this);
+            runOnUiThread(() -> {
+                if (usageOpen && !isDestroyed()) fillUsage(usage);
+            });
+        }).start();
+    }
+
+    private void fillUsage(Usage usage) {
+        List<String> used = new ArrayList<>();
+        Map<String, String> names = new HashMap<>();
+        for (App app : apps) {
+            String key = app.component.getPackageName();
+            // Some packages have several icons; count each package once.
+            if (!isLauncher(app) && usage.today.containsKey(key) && names.put(key, app.name) == null) used.add(key);
+        }
+        Collections.sort(used, (a, b) -> Long.compare(usage.today.get(b).millis, usage.today.get(a).millis));
+        long total = 0;
+        for (String key : used) total += usage.today.get(key).millis;
+
+        settingsRows.removeAllViews();
+        TextView title = row(Usage.format(total));
+        title.setTextSize(44);
+        settingsRows.addView(title, matchWidth());
+        heading(used.isEmpty() ? "No apps used today" : "In apps today");
+        long most = used.isEmpty() ? 1 : Math.max(1, usage.today.get(used.get(0)).millis);
+        for (String key : used) {
+            Usage.AppTime time = usage.today.get(key);
+            setting(names.get(key), Usage.format(time.millis), () -> open(new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", key, null))));
+            TextView opens = new TextView(this);
+            opens.setText(time.opens == 1 ? "Opened once" : "Opened " + time.opens + " times");
+            opens.setTextSize(14);
+            opens.setTextColor(dimColour);
+            settingsRows.addView(opens, matchWidth());
+            LinearLayout bar = new LinearLayout(this);
+            View filled = new View(this);
+            filled.setBackgroundColor(textColour);
+            bar.addView(filled, new LinearLayout.LayoutParams(0, dp(2), time.millis));
+            bar.addView(new View(this), new LinearLayout.LayoutParams(0, dp(2), most - time.millis));
+            LinearLayout.LayoutParams params = matchWidth();
+            params.topMargin = dp(8);
+            params.bottomMargin = dp(8);
+            settingsRows.addView(bar, params);
+        }
+        settings.scrollTo(0, 0);
+        slideIn(settings, 64);
+    }
+
+    private NotificationManager notifications() {
+        return (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
     }
 
     // ---------------------------------------------------------------- app data
