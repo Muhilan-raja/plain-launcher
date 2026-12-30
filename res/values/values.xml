@@ -7,4 +7,14 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:colorAccent">#FFFFFFFF</item>
     </style>
+    <!-- Used for views and dialogs when the white theme is on. -->
+    <style name="PlainLight" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#FF000000</item>
+    </style>
+    <style name="DialogDark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#FFFFFFFF</item>
+    </style>
+    <style name="DialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#FF000000</item>
+    </style>
 </resources>

@@ -22,16 +22,16 @@ $buildTools = Split-Path (Find-Tool 'aapt2.exe')
 $androidJar = Find-Tool 'android.jar'
 
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
-New-Item -ItemType Directory "$out\classes", "$out\dex" | Out-Null
+New-Item -ItemType Directory "$out\classes", "$out\gen", "$out\dex" | Out-Null
 
 # Resources and manifest
 Invoke-Step "$buildTools\aapt2.exe" @('compile', '--dir', "$root\res", '-o', "$out\res.zip")
 Invoke-Step "$buildTools\aapt2.exe" @('link', '-I', $androidJar, '--manifest', "$root\AndroidManifest.xml",
-    '--min-sdk-version', '26', '--target-sdk-version', '35', '--version-code', '1', '--version-name', '1.0',
+    '--min-sdk-version', '26', '--target-sdk-version', '35', '--version-code', '2', '--version-name', '2.0', '--java', "$out\gen",
     '-o', "$out\unsigned.apk", "$out\res.zip")
 
 # Java -> class files -> Android bytecode
-$sources = @(Get-ChildItem "$root\src" -Recurse -Filter *.java | ForEach-Object FullName)
+$sources = @(Get-ChildItem "$root\src", "$out\gen" -Recurse -Filter *.java | ForEach-Object FullName)
 Invoke-Step "$jdk\javac.exe" (@('-nowarn', '-Xlint:-options', '-encoding', 'UTF-8', '-source', '8', '-target', '8',
     '-bootclasspath', "$androidJar;$buildTools\core-lambda-stubs.jar", '-d', "$out\classes") + $sources)
 Invoke-Step "$jdk\jar.exe" @('cf', "$out\classes.jar", '-C', "$out\classes", '.')
