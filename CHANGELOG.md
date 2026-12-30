@@ -2,6 +2,11 @@
 
 Every version of Plain, and what improved. Each one is tagged in this repository.
 
+## 6.2: WhatsApp fix
+
+- Fixed: tapping WhatsApp on a contact could return to the home screen without opening the chat
+- WhatsApp no longer needs contacts access
+
 ## 6.1: better contacts
 
 - Only the six tiles slide between apps and contacts. The clock, screen time and search stay still

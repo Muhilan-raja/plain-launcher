@@ -2,6 +2,7 @@ package app.plain.launcher;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -14,6 +15,8 @@ import android.graphics.Shader;
 import android.net.Uri;
 import android.provider.ContactsContract;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
+import android.telephony.PhoneNumberUtils;
+import android.telephony.TelephonyManager;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -30,11 +33,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * Six favourite people, one swipe from home. They are chosen in Android's own picker, which needs
- * no permission. Contacts access is only for photos, WhatsApp and contact search.
+ * no permission. Contacts access is only for photos and contact search.
  */
 class ContactsPage {
 
@@ -254,9 +258,8 @@ class ContactsPage {
             action(rows, sheet, R.drawable.line_messages, "Send SMS", null, () ->
                     a.open(new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", person.number, null))));
         }
-        if (installed(WHATSAPP)) {
-            action(rows, sheet, R.drawable.line_messages, "WhatsApp", null, () -> withPermission(
-                    "Plain needs contacts access to find this person in WhatsApp.", () -> openWhatsApp(person)));
+        if (person.number != null && installed(WHATSAPP)) {
+            action(rows, sheet, R.drawable.line_messages, "WhatsApp", null, () -> openWhatsApp(person));
         }
         action(rows, sheet, R.drawable.line_contacts, "View contact", null, () ->
                 a.open(new Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.getLookupUri(person.id, person.lookup))));
@@ -296,22 +299,38 @@ class ContactsPage {
         }
     }
 
-    /** WhatsApp adds its own entry to each contact that uses it. */
+    /**
+     * Opens the chat with WhatsApp's own link, which needs the number with its country code.
+     * WhatsApp's entry in the phone's contacts would be simpler, but it closes itself on some phones.
+     */
     private void openWhatsApp(Person person) {
+        String number = whatsAppNumber(person);
+        if (number == null) {
+            TelephonyManager phone = (TelephonyManager) a.getSystemService(Context.TELEPHONY_SERVICE);
+            String country = phone.getSimCountryIso();
+            if (country == null || country.isEmpty()) country = Locale.getDefault().getCountry();
+            number = PhoneNumberUtils.formatNumberToE164(person.number, country.toUpperCase(Locale.ROOT));
+        }
+        if (number == null) {
+            a.toast("Save this number with its country code first");
+            return;
+        }
+        a.open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + number.replaceAll("[^0-9]", "")))
+                .setPackage(WHATSAPP));
+    }
+
+    /** The exact number WhatsApp has for someone, when contacts access happens to be on. */
+    private String whatsAppNumber(Person person) {
+        if (!allowed()) return null;
         try (Cursor row = a.getContentResolver().query(ContactsContract.Data.CONTENT_URI,
-                new String[]{ContactsContract.Data._ID},
+                new String[]{ContactsContract.Data.DATA1},
                 ContactsContract.Data.LOOKUP_KEY + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
                 new String[]{person.lookup, "vnd.android.cursor.item/vnd.com.whatsapp.profile"}, null)) {
-            if (row != null && row.moveToFirst()) {
-                Uri entry = Uri.withAppendedPath(ContactsContract.Data.CONTENT_URI, row.getString(0));
-                a.open(new Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(entry, "vnd.android.cursor.item/vnd.com.whatsapp.profile")
-                        .setPackage(WHATSAPP));
-                return;
-            }
-        } catch (RuntimeException ignored) {
+            String entry = row != null && row.moveToFirst() ? row.getString(0) : null; // number@s.whatsapp.net
+            return entry != null && entry.matches("[0-9]{6,15}@s\\.whatsapp\\.net") ? entry : null;
+        } catch (RuntimeException e) {
+            return null;
         }
-        a.toast(person.name + " isn't on WhatsApp");
     }
 
     private String number(Person person) {

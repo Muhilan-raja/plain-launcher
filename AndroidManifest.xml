@@ -17,7 +17,7 @@
     <!-- So reminders written on the Notes page arrive on time. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
-    <!-- Optional, for contact photos, WhatsApp and contact search. Asked for only when used. -->
+    <!-- Optional, for contact photos and contact search. Asked for only when used. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- Optional, so "Call" can place the call. Asked for the first time it is used. -->
