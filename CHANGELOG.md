@@ -2,6 +2,11 @@
 
 Every version of Plain, and what improved. Each one is tagged in this repository.
 
+## 6.3: about and permissions
+
+- About names the developer, with a link to GitHub
+- About explains what each permission is for, and shows whether it's on
+
 ## 6.2: WhatsApp fix
 
 - Fixed: tapping WhatsApp on a contact could return to the home screen without opening the chat

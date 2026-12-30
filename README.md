@@ -64,3 +64,7 @@ The first build creates its own `signing.keystore`. Keep it private and keep a c
 | `ClockView.java`, `BatteryView.java` | Drawn clock digits and battery |
 | `Usage.java`, `BreakReminder.java` | App usage and break reminders |
 | `NoteReminder.java`, `Calculator.java` | Timed reminders and sums |
+
+## Developer
+
+Made by [Muhilan R](https://github.com/Muhilan-raja). Vibe coded: designed by describing it, and coded with Claude.

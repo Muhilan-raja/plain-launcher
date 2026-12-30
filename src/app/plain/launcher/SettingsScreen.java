@@ -1004,19 +1004,47 @@ class SettingsScreen {
     private void aboutPage() {
         title("About");
         row(R.drawable.line_house, "Plain Launcher", "Version " + version(), "", null);
+        heading("Developer");
+        row(R.drawable.line_contacts, "Muhilan R", "Developer", "", null);
+        row(R.drawable.line_browser, "GitHub", "Muhilan-raja", null, () -> a.open(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://github.com/Muhilan-raja"))));
+        row(R.drawable.line_sparkle, "Vibe coded", "Designed by describing it, and coded with Claude", "", null);
         heading("Privacy");
         paragraph("Plain has no internet access, so nothing it knows can leave your phone through it. There are no "
                 + "advertisements, no analytics and no tracking.\n\n"
                 + "Your settings, favourites, notes and reminders are kept on this phone. If Android's own backup is on, "
                 + "they are included in it, except for recently opened apps.\n\n"
-                + "Usage access, contacts and notifications are optional. Plain asks only when you turn on something that "
-                + "needs them, and you can take them back in Android's settings.");
-        row(0, "Permissions", "See or change what Plain may do", null, () -> a.open(new Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.getPackageName(), null))));
+                + "Your contacts and app usage are only read on the phone, for the things listed below.");
+        permissionRows();
         heading("Open-source licences");
         paragraph("Plain contains no third-party libraries. It uses only what is built into Android, which is "
                 + "published by the Android Open Source Project under the Apache License 2.0.");
         heading("Credits");
-        paragraph("The clock and line icons were drawn for Plain. Built with Claude.");
+        paragraph("The clock and line icons were drawn for Plain.");
+    }
+
+    private boolean granted(String permission) {
+        return a.checkSelfPermission("android.permission." + permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void permission(String title, String why, boolean on) {
+        row(0, title, why, on ? "Allowed" : "Off", null);
+    }
+
+    private void permissionRows() {
+        heading("Permissions you choose");
+        permission("Usage access", "Shows screen time, and makes app limits and break reminders work", Usage.allowed(a));
+        permission("Contacts", "Finds people in search and shows their photos", granted("READ_CONTACTS"));
+        permission("Phone", "Lets Call ring someone. Without it, your phone app opens with the number ready", granted("CALL_PHONE"));
+        permission("Notifications", "Shows your reminders and break reminders", notifications().areNotificationsEnabled());
+        row(0, "Change these", "Contacts, phone and notifications", null, () -> a.open(new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", a.getPackageName(), null))));
+        row(0, "Change usage access", "Android keeps this one on its own screen", null, () ->
+                a.open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+        heading("Permissions Android allows without asking");
+        permission("Open the notification panel", "For swiping down on the home screen", true);
+        permission("Open alarms", "Tapping the clock opens your alarms", true);
+        permission("Exact timing", "Makes the reminders you write arrive on time", true);
+        permission("Ask to uninstall", "For Uninstall in the app menu. Android always asks you first", true);
     }
 }
