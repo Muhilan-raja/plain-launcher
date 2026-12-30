@@ -83,8 +83,8 @@ public class HomeActivity extends Activity {
     private static final int MARGIN = 23;
     private static final int SHORT_ROW = 64;
 
-    static final int HOME = 0, CONTACTS = 1, DRAWER = 2, SETTINGS = 3;
-    static final int ASK_NOTIFICATIONS = 0, ASK_CONTACTS = 1, PICK_CONTACT = 10;
+    static final int HOME = 0, DRAWER = 2, SETTINGS = 3;
+    static final int ASK_NOTIFICATIONS = 0, ASK_CONTACTS = 1, ASK_CALL = 2, PICK_CONTACT = 10;
 
     // Choices offered in settings. The saved value is the position in the list.
     static final String[] LAYOUTS = {"Icon grid", "Icon row", "Text"};
@@ -189,6 +189,11 @@ public class HomeActivity extends Activity {
     int screen = HOME;
     LinearLayout home;
     private LinearLayout favouritesView;
+    private LinearLayout dots;      // null when there is only one page
+    /** The tiles are showing favourite contacts instead of apps. */
+    private boolean onContacts;
+    /** Where contacts sit: -1 left of the apps, 1 right of them. Always matches the swipe. */
+    private int side = -1;
     private ClockView clockView;    // null when hidden
     private TextView dateView;      // null when hidden
     private TextView batteryText;
@@ -213,7 +218,7 @@ public class HomeActivity extends Activity {
     /** Height of the status and navigation bars, not counting the keyboard. */
     private int barsHeight;
     /** How much smaller each home row has to be, in pixels, for everything to fit on a short screen. */
-    private int rowShrink;
+    int rowShrink;
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -251,7 +256,7 @@ public class HomeActivity extends Activity {
         checkFocus();
         showTime(ui.motionLevel() > 0);
         watchBattery();
-        if (screen == HOME) popIcons();
+        if (screen == HOME && !onContacts) popIcons();
         if (appsChanged) loadApps();
         else updateScreenTime();
         BreakReminder.homeShown(this);
@@ -323,6 +328,7 @@ public class HomeActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] granted) {
         if (request == ASK_CONTACTS) contacts.permissionAnswered();
+        if (request == ASK_CALL) contacts.callAnswered();
         settings.refresh();
     }
 
@@ -433,8 +439,6 @@ public class HomeActivity extends Activity {
         for (App app : apps) app.icon = app.listIcon = null;
         root.removeAllViews();
         buildHome();
-        contacts.build();
-        root.addView(contacts.view, fill());
         buildDrawer();
         settings.build();
         root.addView(settings.view, fill());
@@ -456,14 +460,11 @@ public class HomeActivity extends Activity {
     void show(int which) {
         screen = which;
         home.setVisibility(which == HOME ? View.VISIBLE : View.INVISIBLE);
-        contacts.view.setVisibility(which == CONTACTS ? View.VISIBLE : View.GONE);
         drawer.setVisibility(which == DRAWER ? View.VISIBLE : View.GONE);
         settings.view.setVisibility(which == SETTINGS ? View.VISIBLE : View.GONE);
-        home.setTranslationX(0);
-        contacts.view.setTranslationX(0);
         // Solid themes already have this colour as the window background; don't paint it twice.
         if (ui.theme() == Ui.WALLPAPER_THEME) {
-            root.setBackgroundColor(which == HOME || which == CONTACTS ? 0x55000000 : 0xE6000000);
+            root.setBackgroundColor(which == HOME ? 0x55000000 : 0xE6000000);
         } else {
             root.setBackground(null);
         }
@@ -474,22 +475,66 @@ public class HomeActivity extends Activity {
     }
 
     void showHome() {
-        if (screen == HOME) return;
-        int from = screen;
+        if (screen == HOME) {
+            if (onContacts) turnPage(false);
+            return;
+        }
         hideKeyboard();
         show(HOME);
         people = new ArrayList<>();
         if (!visible) return;
-        if (from == CONTACTS) ui.enter(home, root.getWidth(), 0);
-        else ui.enter(home, 0, -ui.dp(24));
+        ui.enter(home, 0, -ui.dp(24));
         updateScreenTime();
     }
 
-    void showContacts() {
-        show(CONTACTS);
-        contacts.shown();
-        ui.enter(contacts.view, -root.getWidth(), 0);
+    boolean contactsOn() { return prefs.getBoolean("contactsPage", true); }
+
+    /** Slides the tiles over to contacts or back. Everything else on the home screen stays put. */
+    private void turnPage(boolean toContacts) {
+        if (toContacts) contacts.shown();
+        onContacts = toContacts;
+        fillDots();
+        View apps = favouritesView, people = contacts.grid;
+        apps.setVisibility(View.VISIBLE);
+        people.setVisibility(View.VISIBLE);
+        float width = root.getWidth();
+        if (ui.motionLevel() == 0 || width == 0) {
+            settlePage();
+            return;
+        }
+        DecelerateInterpolator slow = new DecelerateInterpolator(1.6f);
+        apps.animate().translationX(toContacts ? -side * width : 0).setDuration(ui.duration()).setInterpolator(slow);
+        people.animate().translationX(toContacts ? 0 : side * width).setDuration(ui.duration()).setInterpolator(slow)
+                .withEndAction(() -> {
+                    if (!dragging && onContacts == toContacts) settlePage();
+                });
     }
+
+    private void settlePage() {
+        favouritesView.animate().cancel();
+        contacts.grid.animate().cancel();
+        favouritesView.setTranslationX(0);
+        contacts.grid.setTranslationX(0);
+        favouritesView.setVisibility(onContacts ? View.INVISIBLE : View.VISIBLE);
+        contacts.grid.setVisibility(onContacts ? View.VISIBLE : contactsOn() && layout() == GRID ? View.INVISIBLE : View.GONE);
+    }
+
+    /** Puts contacts just off screen on the side they will come from. */
+    private void placeContacts(int where) {
+        side = where;
+        contacts.grid.animate().cancel();
+        contacts.grid.setTranslationX(side * root.getWidth());
+        fillDots();
+    }
+
+    void showContacts() {
+        if (!contactsOn() || onContacts) return;
+        if (screen != HOME) show(HOME);
+        placeContacts(usualSide());
+        turnPage(true);
+    }
+
+    private int usualSide() { return gesture("right").equals("contacts") ? -1 : 1; }
 
     /** @param numbers open with a number pad, for sums */
     private void showDrawer(boolean withKeyboard, boolean numbers) {
@@ -579,7 +624,18 @@ public class HomeActivity extends Activity {
         favouritesView.setGravity(centred() ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         LinearLayout.LayoutParams apart = Ui.wide();
         apart.topMargin = apart.bottomMargin = ui.dp(low() ? 10 : 14);
-        home.addView(favouritesView, apart);
+        contacts.build();
+        FrameLayout pages = new FrameLayout(this);
+        pages.addView(favouritesView, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        pages.addView(contacts.grid, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        // Let sliding tiles reach the edge of the screen instead of being cut off at the margin.
+        pages.setClipChildren(false);
+        home.setClipChildren(false);
+        home.setClipToPadding(false);
+        if (!contactsOn()) onContacts = false;
+        side = usualSide();
+        settlePage();
+        home.addView(pages, apart);
         home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 2.5f - position));
 
         if (prefs.getBoolean("homeSearch", true)) buildSearchBar();
@@ -688,7 +744,17 @@ public class HomeActivity extends Activity {
         if (timeTitle == null) return;
         boolean on = prefs.getBoolean("usage", false) && Usage.allowed(this);
         setIfNew(timeTitle, !on ? "Screen time" : screenTime == null ? "…" : screenTime);
-        setIfNew(timeSubtitle, on ? "Screen time today" : "Tap to turn on");
+        String subtitle = on ? "Screen time today" : "Tap to turn on";
+        if (!subtitle.equals(timeSubtitle.getTag())) { // a shortened one is left alone
+            timeSubtitle.setTag(subtitle);
+            timeSubtitle.setText(subtitle);
+        }
+        timeSubtitle.post(() -> {
+            // Some phones have wider letters.
+            if (timeSubtitle != null && timeSubtitle.getLayout() != null && timeSubtitle.getLayout().getEllipsisCount(0) > 0) {
+                timeSubtitle.setText(on ? "Used today" : "Turn on");
+            }
+        });
         setIfNew(focusText, focus ? "Focus is on" : "Stay focused");
     }
 
@@ -741,7 +807,18 @@ public class HomeActivity extends Activity {
 
     /** Page dots and the hint that the app list is a swipe up. */
     private void buildFooter() {
-        home.addView(dots(HOME), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(low() ? 26 : 36)));
+        dots = null;
+        if (contactsOn()) {
+            dots = ui.bar();
+            dots.setGravity(Gravity.CENTER);
+            dots.setOnClickListener(v -> {
+                if (onContacts) turnPage(false);
+                else showContacts();
+            });
+            fillDots();
+        }
+        home.addView(dots != null ? dots : new View(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(low() ? 26 : 36)));
         if (veryLow()) return;
         ImageView up = ui.icon(R.drawable.line_up, ui.dim);
         up.setPadding(ui.dp(24), ui.dp(4), ui.dp(24), ui.dp(4));
@@ -752,22 +829,19 @@ public class HomeActivity extends Activity {
         home.addView(up, params);
     }
 
-    View dots(int current) {
-        LinearLayout dots = ui.bar();
-        dots.setGravity(Gravity.CENTER);
-        dots.setContentDescription(current == HOME ? "Favourite contacts" : "Home");
-        dots.setOnClickListener(v -> {
-            if (current == HOME) showContacts();
-            else showHome();
-        });
+    /** The dots sit in the same order as the pages. */
+    private void fillDots() {
+        if (dots == null) return;
+        dots.removeAllViews();
+        dots.setContentDescription(onContacts ? "Home apps" : "Favourite contacts");
         for (int i = 0; i < 2; i++) {
+            boolean contactsDot = (i == 0) == (side < 0);
             View dot = new View(this);
-            dot.setBackground(ui.shape(i == current ? ui.text : ui.line, 4));
+            dot.setBackground(ui.shape(contactsDot == onContacts ? ui.text : ui.line, 4));
             LinearLayout.LayoutParams size = ui.size(8, 8);
             size.setMargins(ui.dp(6), 0, ui.dp(6), 0);
             dots.addView(dot, size);
         }
-        return dots;
     }
 
     // ---------------------------------------------------------------- home apps
@@ -799,6 +873,7 @@ public class HomeActivity extends Activity {
     }
 
     private void fillFavourites() {
+        contacts.fill();
         favouritesView.removeAllViews();
         List<App> favourites = homeApps();
         if (favourites.isEmpty()) {
@@ -817,7 +892,7 @@ public class HomeActivity extends Activity {
                             new LinearLayout.LayoutParams(0, filled ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, 1));
                 }
                 LinearLayout.LayoutParams params = Ui.wide();
-                if (start > 0) params.topMargin = ui.dp(low() ? Math.min(12, gridGap()) : gridGap() * 1.15f);
+                if (start > 0) params.topMargin = rowGap();
                 favouritesView.addView(line, params);
             }
         } else {
@@ -834,7 +909,9 @@ public class HomeActivity extends Activity {
         }
     }
 
-    private int tileWidth() {
+    int rowGap() { return ui.dp(low() ? Math.min(12, gridGap()) : gridGap() * 1.15f); }
+
+    int tileWidth() {
         boolean row = layout() == ROW;
         int cell = (getResources().getDisplayMetrics().widthPixels - ui.dp(2 * MARGIN)) / (row ? MAX_FAVOURITES : GRID_COLUMNS);
         return Math.min(ui.dp(row ? tileSize() / 2f : tileSize()), cell - ui.dp(row ? 6 : Math.min(gridGap(), 40)));
@@ -842,7 +919,7 @@ public class HomeActivity extends Activity {
 
     private boolean labels() { return layout() == GRID && prefs.getBoolean("names", true); }
 
-    private int tileHeight() { return labels() ? Math.round(tileWidth() * 1.07f) : tileWidth(); }
+    int tileHeight() { return labels() ? Math.round(tileWidth() * 1.07f) : tileWidth(); }
 
     private View tile(App app) {
         int width = tileWidth(), height = tileHeight() - rowShrink;
@@ -1555,7 +1632,8 @@ public class HomeActivity extends Activity {
             String app = prefs.getString(which.equals("left") ? "swipeLeft" : "swipeRight", "");
             fallback = !app.isEmpty() ? "app:" + app : which.equals("right") ? "contacts" : "none";
         }
-        return prefs.getString("gesture:" + which, fallback);
+        String action = prefs.getString("gesture:" + which, fallback);
+        return action.equals("contacts") && !contactsOn() ? "none" : action;
     }
 
     private void act(String action) {
@@ -1590,8 +1668,10 @@ public class HomeActivity extends Activity {
         if (type == MotionEvent.ACTION_MOVE && startsDrag(event)) {
             dragging = true;
             contacts.shown();
-            home.setVisibility(View.VISIBLE);
-            contacts.view.setVisibility(View.VISIBLE);
+            favouritesView.animate().cancel();
+            contacts.grid.animate().cancel();
+            favouritesView.setVisibility(View.VISIBLE);
+            contacts.grid.setVisibility(View.VISIBLE);
             cancelTouch(event);
             drag(event, type);
             return true;
@@ -1612,39 +1692,33 @@ public class HomeActivity extends Activity {
         cancel.recycle();
     }
 
-    /** Swiping between the two pages follows the finger. */
+    /** Swiping between the two pages follows the finger, whichever way it goes. */
     private boolean startsDrag(MotionEvent event) {
         float x = event.getX() - downX, y = event.getY() - downY;
+        if (screen != HOME || !contactsOn()) return false;
         if (Math.abs(x) < ui.dp(16) || Math.abs(x) < 1.5f * Math.abs(y)) return false;
-        return screen == HOME && x > 0 && gesture("right").equals("contacts") || screen == CONTACTS && x < 0;
+        if (onContacts) return x * side > 0; // back towards the apps
+        if (!gesture(x > 0 ? "right" : "left").equals("contacts")) return false;
+        placeContacts(x > 0 ? -1 : 1);
+        return true;
     }
 
     private void drag(MotionEvent event, int type) {
         float width = root.getWidth();
-        float moved = event.getX() - downX;
-        moved = screen == HOME ? Math.max(0, Math.min(width, moved)) : Math.max(-width, Math.min(0, moved));
+        int way = onContacts ? side : -side; // the direction that turns the page
+        float moved = Math.max(0, Math.min(width, (event.getX() - downX) * way));
         boolean ended = type == MotionEvent.ACTION_UP || type == MotionEvent.ACTION_CANCEL;
         if (!ended) {
-            home.setTranslationX(screen == HOME ? moved : width + moved);
-            contacts.view.setTranslationX(screen == HOME ? moved - width : moved);
+            float shown = onContacts ? 1 - moved / width : moved / width;
+            favouritesView.setTranslationX(-side * shown * width);
+            contacts.grid.setTranslationX(side * (1 - shown) * width);
             return;
         }
         dragging = false;
         long time = Math.max(1, event.getEventTime() - event.getDownTime());
-        boolean quick = Math.abs(moved) / time * 1000 > ui.dp(500);
-        boolean turn = type == MotionEvent.ACTION_UP && (Math.abs(moved) > width * 0.35f || quick && Math.abs(moved) > ui.dp(32));
-        int target = turn ? (screen == HOME ? CONTACTS : HOME) : screen;
-        if (ui.motionLevel() == 0) {
-            show(target);
-            return;
-        }
-        screen = target;
-        DecelerateInterpolator slow = new DecelerateInterpolator(1.6f);
-        home.animate().translationX(target == HOME ? 0 : width).setDuration(ui.duration()).setInterpolator(slow);
-        contacts.view.animate().translationX(target == HOME ? -width : 0).setDuration(ui.duration())
-                .setInterpolator(slow).withEndAction(() -> {
-                    if (screen == target && !dragging) show(target);
-                });
+        boolean quick = moved / time * 1000 > ui.dp(500);
+        boolean turn = type == MotionEvent.ACTION_UP && (moved > width * 0.35f || quick && moved > ui.dp(32));
+        turnPage(turn != onContacts);
     }
 
     private class Swipes extends GestureDetector.SimpleOnGestureListener {
@@ -1663,7 +1737,7 @@ public class HomeActivity extends Activity {
             }
             if (Math.abs(sideways ? x : y) < ui.dp(sideways ? 64 : 32)) return false;
             String action = gesture(sideways ? (x < 0 ? "left" : "right") : y < 0 ? "up" : "down");
-            if (action.equals("none") || sideways && screen == CONTACTS) return false;
+            if (action.equals("none") || sideways && (onContacts || action.equals("contacts"))) return false;
             swallowTouches = true;
             act(action);
             return true;

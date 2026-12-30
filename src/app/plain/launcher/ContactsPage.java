@@ -48,8 +48,7 @@ class ContactsPage {
 
     private final HomeActivity a;
     private final Map<String, Bitmap> photos = new HashMap<>();
-    LinearLayout view;
-    private LinearLayout grid;
+    LinearLayout grid;
     /** What to do once contacts access has been given. */
     private Runnable afterPermission;
 
@@ -58,22 +57,7 @@ class ContactsPage {
     }
 
     void build() {
-        Ui ui = a.ui;
-        view = ui.column();
-        view.setPadding(ui.dp(23), ui.dp(32), ui.dp(23), ui.dp(36));
-        view.setClickable(true);
-        TextView title = ui.text("Favourites", 34, ui.text);
-        title.setPadding(ui.dp(4), 0, 0, 0);
-        view.addView(title);
-        TextView subtitle = ui.text("Tap to reach, hold to change", 15, ui.dim);
-        subtitle.setPadding(ui.dp(4), ui.dp(4), 0, 0);
-        view.addView(subtitle);
-        view.addView(new View(a), new LinearLayout.LayoutParams(0, 0, 1));
-        grid = ui.column();
-        view.addView(grid, Ui.wide());
-        view.addView(new View(a), new LinearLayout.LayoutParams(0, 0, 1.4f));
-        view.addView(a.dots(HomeActivity.CONTACTS), new LinearLayout.LayoutParams(-1, ui.dp(36)));
-        fill();
+        grid = a.ui.column();
     }
 
     /** About to be seen. Photos are read the first time only. */
@@ -93,34 +77,36 @@ class ContactsPage {
         }).start();
     }
 
-    private void fill() {
-        Ui ui = a.ui;
+    /** Same tiles, sizes and spacing as the apps, so that swiping only changes what is in them. */
+    void fill() {
         grid.removeAllViews();
+        if (!a.contactsOn()) return;
         List<Person> people = people();
-        int cell = (a.getResources().getDisplayMetrics().widthPixels - ui.dp(46)) / 3;
-        int width = Math.min(ui.dp(112), cell - ui.dp(12));
+        boolean apps = a.layout() == HomeActivity.GRID;
+        int width = apps ? a.tileWidth() : a.ui.dp(92);
+        int height = apps ? a.tileHeight() - a.rowShrink : width;
         for (int start = 0; start < SLOTS; start += 3) {
             LinearLayout line = new LinearLayout(a);
             for (int i = start; i < start + 3; i++) {
                 FrameLayout holder = new FrameLayout(a);
-                holder.addView(tile(i < people.size() ? people.get(i) : null, i, width),
-                        new FrameLayout.LayoutParams(width, Math.round(width * 1.18f), Gravity.CENTER));
+                holder.addView(tile(i < people.size() ? people.get(i) : null, i, width, height),
+                        new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
                 line.addView(holder, Ui.weight(1));
             }
             LinearLayout.LayoutParams params = Ui.wide();
-            if (start > 0) params.topMargin = ui.dp(20);
+            if (start > 0) params.topMargin = a.rowGap();
             grid.addView(line, params);
         }
     }
 
-    private View tile(Person person, int slot, int width) {
+    private View tile(Person person, int slot, int width, int height) {
         Ui ui = a.ui;
         LinearLayout tile = ui.column();
         tile.setGravity(Gravity.CENTER);
-        tile.setBackground(ui.pressable(ui.surface, Ui.RADIUS));
-        int size = width / 2;
+        tile.setBackground(ui.pressable(ui.tile, Ui.RADIUS));
+        int size = Math.min(width / 2, height - ui.dp(38));
         if (person == null) {
-            tile.addView(ui.icon(R.drawable.line_plus, ui.dim), new LinearLayout.LayoutParams(size / 2, size / 2));
+            tile.addView(ui.icon(R.drawable.line_plus, ui.onTile), new LinearLayout.LayoutParams(size / 2, size / 2));
             tile.setContentDescription("Add a contact");
             tile.setOnClickListener(v -> pick(slot));
             return tile;
@@ -131,13 +117,13 @@ class ContactsPage {
             image.setImageBitmap(photo);
             tile.addView(image, new LinearLayout.LayoutParams(size, size));
         } else {
-            TextView letters = ui.text(initials(person.name), 20, ui.text);
+            TextView letters = ui.text(initials(person.name), 18, ui.onTile);
             letters.setGravity(Gravity.CENTER);
-            letters.setBackground(ui.shape(ui.line, 60));
+            letters.setBackground(ui.shape((ui.onTile & 0xFFFFFF) | 0x26000000, 60));
             tile.addView(letters, new LinearLayout.LayoutParams(size, size));
         }
-        TextView name = ui.text(person.name, 14, ui.text);
-        name.setPadding(ui.dp(8), ui.dp(10), ui.dp(8), 0);
+        TextView name = ui.text(person.name, 13, ui.onTile);
+        name.setPadding(ui.dp(6), ui.dp(7), ui.dp(6), 0);
         tile.addView(name, Ui.wrap());
         tile.setContentDescription(person.name);
         tile.setOnClickListener(v -> {
@@ -264,8 +250,7 @@ class ContactsPage {
         rows.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(12));
         AlertDialog sheet = a.dialog(person.name).setView(rows).create();
         if (person.number != null) {
-            action(rows, sheet, R.drawable.line_phone, "Call", person.number, () ->
-                    a.open(new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", person.number, null))));
+            action(rows, sheet, R.drawable.line_phone, "Call", person.number, () -> call(person.number));
             action(rows, sheet, R.drawable.line_messages, "Send SMS", null, () ->
                     a.open(new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", person.number, null))));
         }
@@ -276,6 +261,23 @@ class ContactsPage {
         action(rows, sheet, R.drawable.line_contacts, "View contact", null, () ->
                 a.open(new Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.getLookupUri(person.id, person.lookup))));
         sheet.show();
+    }
+
+    private String calling;
+
+    /** Calls straight away. Android asks for permission the first time. */
+    private void call(String number) {
+        calling = number;
+        if (a.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) callAnswered();
+        else a.requestPermissions(new String[]{Manifest.permission.CALL_PHONE}, HomeActivity.ASK_CALL);
+    }
+
+    /** Without the permission, the phone app opens with the number ready instead. */
+    void callAnswered() {
+        if (calling == null) return;
+        boolean allowed = a.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+        a.open(new Intent(allowed ? Intent.ACTION_CALL : Intent.ACTION_DIAL, Uri.fromParts("tel", calling, null)));
+        calling = null;
     }
 
     private void action(LinearLayout rows, AlertDialog sheet, int icon, String title, String subtitle, Runnable run) {

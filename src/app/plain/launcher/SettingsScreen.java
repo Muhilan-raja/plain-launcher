@@ -444,6 +444,7 @@ class SettingsScreen {
         heading("Shown on home");
         toggle("Screen time card", null, "timeCard", true, a::homeChanged);
         toggle("Search bar", null, "homeSearch", true, a::homeChanged);
+        toggle("Favourite contacts", "A second page of tiles, one swipe away", "contactsPage", true, a::homeChanged);
         toggle("App names", null, "names", true, a::homeChanged);
         choice("Home layout", "homeLayout", HomeActivity.GRID, HomeActivity.LAYOUTS, a::homeChanged);
         choice("Alignment", "alignment", 1, HomeActivity.ALIGNMENTS, a::homeChanged);
@@ -533,7 +534,7 @@ class SettingsScreen {
             add(row);
         }
         group = null;
-        paragraph("Swiping left always leaves the contacts page. Hold an empty part of the home screen to open settings.");
+        paragraph("Swipe the other way to come back from contacts. Hold an empty part of the home screen to open settings.");
     }
 
     private String actionName(String action) {

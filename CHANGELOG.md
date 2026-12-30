@@ -2,6 +2,15 @@
 
 Every version of Plain, and what improved. Each one is tagged in this repository.
 
+## 6.1: better contacts
+
+- Only the six tiles slide between apps and contacts. The clock, screen time and search stay still
+- The tiles follow the finger in either direction, and the page dots are in the same order as the pages
+- Fixed: contacts always slid in from the left, even when swiping from the right
+- "Call" places the call. Without permission it opens the phone app with the number ready
+- Favourite contacts can be turned off under Layout & Appearance
+- Fixed: "Screen time today" was cut off on phones with wider letters
+
 ## 6.0: redesign
 
 **Home screen**

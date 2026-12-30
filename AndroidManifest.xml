@@ -20,6 +20,10 @@
     <!-- Optional, for contact photos, WhatsApp and contact search. Asked for only when used. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
+    <!-- Optional, so "Call" can place the call. Asked for the first time it is used. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
     <!-- Android 11+ hides other apps unless we say which ones we need to see. -->
     <queries>
         <intent>

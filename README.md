@@ -33,6 +33,7 @@ Download the APK from [Releases](../../releases) and open it on a phone with And
 | Exact alarms | Reminders arrive on time | Always |
 | Usage access | Screen time, limits and break reminders | Only if you turn tracking on |
 | Notifications | Reminders | Only if you use them |
+| Phone calls | "Call" places the call | Only if you use it |
 | Contacts | Contact photos, WhatsApp and contact search | Only if you use them |
 
 There is no internet permission.
