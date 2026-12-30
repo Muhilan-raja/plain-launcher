@@ -1,6 +1,9 @@
 package app.plain.launcher;
 
+import android.animation.AnimatorInflater;
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -38,6 +41,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.format.DateFormat;
 import android.view.ContextThemeWrapper;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -46,6 +50,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
@@ -55,14 +60,15 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
-import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.Collator;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -88,7 +94,8 @@ public class HomeActivity extends Activity {
     private static final String[] SIZES = {"Small", "Medium", "Large"};
     private static final int[] TEXT_SIZES = {20, 25, 30};
     private static final int[] ICON_SIZES = {44, 54, 64};
-    private static final int[] CLOCK_SIZES = {56, 76, 96};
+    private static final int[] CLOCK_SIZES = {64, 88, 108};
+    private static final int[] CLOCK_STROKES = {3, 7, 11};
     private static final String[] CLOCK_STYLES = {"Thin", "Regular", "Bold", "Hidden"};
     private static final int CLOCK_HIDDEN = 3;
     private static final String[] HOURS = {"Same as phone", "12-hour", "24-hour"};
@@ -156,7 +163,8 @@ public class HomeActivity extends Activity {
     /** Apps were installed, updated or removed while we were in the background. */
     private boolean appsChanged = true;
     private boolean batteryRegistered;
-    private String battery = "";
+    private int batteryLevel = -1;
+    private boolean charging;
 
     private int textColour, dimColour, homeColour, panelColour;
     /** Tiles and the clock card share these. */
@@ -165,7 +173,10 @@ public class HomeActivity extends Activity {
     private FrameLayout root;
     private LinearLayout home;
     private LinearLayout favouritesView;
-    private TextView batteryView;
+    private ClockView clockView;    // null when hidden
+    private TextView dateView;      // null when hidden
+    private TextView batteryText;
+    private BatteryView batteryIcon;
     private LinearLayout drawer;
     private EditText search;
     private ListView list;
@@ -176,6 +187,11 @@ public class HomeActivity extends Activity {
     private GestureDetector gestures;
     private boolean swallowTouches;
     private boolean listWasAtTop;
+
+    /** Height of the status and navigation bars, not counting the keyboard. */
+    private int barsHeight;
+    /** How much smaller each home row has to be, in pixels, for everything to fit on a short screen. */
+    private int rowShrink;
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -204,7 +220,13 @@ public class HomeActivity extends Activity {
     protected void onStart() {
         super.onStart();
         visible = true;
+        IntentFilter time = new IntentFilter(Intent.ACTION_TIME_TICK);
+        time.addAction(Intent.ACTION_TIME_CHANGED);
+        time.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(timeReceiver, time);
+        showTime(motion());
         watchBattery();
+        if (home.getVisibility() == View.VISIBLE) popIcons();
         if (appsChanged) loadApps();
     }
 
@@ -231,6 +253,7 @@ public class HomeActivity extends Activity {
     protected void onStop() {
         super.onStop();
         visible = false;
+        unregisterReceiver(timeReceiver);
         watchBattery();
         root.removeCallbacks(reload);
         if (drawerOpen()) showHome();
@@ -246,6 +269,12 @@ public class HomeActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.hasExtra("settingsScroll")) {
+            // Android 8 gives the restart in rebuild() back to this screen instead of a new one.
+            finish();
+            startActivity(intent);
+            return;
+        }
         showHome();
     }
 
@@ -258,16 +287,50 @@ public class HomeActivity extends Activity {
     private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
             int scale = Math.max(1, intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
-            boolean charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-            String text = level * 100 / scale + "%" + (charging ? " charging" : "");
+            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale;
+            boolean plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
             // Android sends this often, mostly for voltage or temperature. Redraw only on real changes.
-            if (text.equals(battery)) return;
-            battery = text;
-            batteryView.setText(battery);
+            if (level == batteryLevel && plugged == charging) return;
+            batteryLevel = level;
+            charging = plugged;
+            showBattery();
         }
     };
+
+    private void showBattery() {
+        if (batteryLevel < 0) return;
+        batteryText.setText(batteryLevel + "%");
+        batteryText.setContentDescription("Battery " + batteryLevel + "%" + (charging ? ", charging" : ""));
+        batteryIcon.set(batteryLevel, charging);
+    }
+
+    /** Android sends this once a minute, and only while we're listening. */
+    private final BroadcastReceiver timeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            // Not animated: tracing digits every minute costs about 20 times a plain redraw.
+            showTime(false);
+        }
+    };
+
+    private void showTime(boolean animate) {
+        Date now = new Date();
+        if (clockView != null) {
+            int hours = choice("hours", 0, HOURS);
+            boolean full = hours == 2 || hours == 0 && DateFormat.is24HourFormat(this);
+            clockView.setTime(new SimpleDateFormat(full ? "HH:mm" : "h:mm", Locale.US).format(now), animate);
+        }
+        if (dateView != null) {
+            String date = new SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(now);
+            float room = getResources().getDisplayMetrics().widthPixels - dp(4 * HOME_MARGIN);
+            if (prefs.getBoolean("battery", true)) room -= batteryText.getPaint().measureText("100%") + dp(41);
+            if (dateView.getPaint().measureText(date) > room) {
+                date = new SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(now);
+            }
+            if (!date.contentEquals(dateView.getText())) dateView.setText(date);
+        }
+    }
 
     // ---------------------------------------------------------------- saved settings
 
@@ -277,7 +340,7 @@ public class HomeActivity extends Activity {
 
     private int theme() { return choice("theme", 0, THEMES); }
     private int layout() { return choice("homeLayout", GRID, LAYOUTS); }
-    private int clockStyle() { return choice("clockStyle", 0, CLOCK_STYLES); }
+    private int clockStyle() { return choice("clockStyle", 1, CLOCK_STYLES); }
     private int textSize() { return TEXT_SIZES[choice("size", 1, SIZES)]; }
     private boolean light() { return theme() == LIGHT_THEME; }
     private boolean centred() { return choice("alignment", 1, ALIGNMENTS) == 1; }
@@ -347,13 +410,16 @@ public class HomeActivity extends Activity {
     }
 
     private void showHome() {
+        if (home.getVisibility() == View.VISIBLE) return;
         if (drawerOpen()) keyboard().hideSoftInputFromWindow(search.getWindowToken(), 0);
         show(home);
+        if (visible) slideIn(home, -24);
     }
 
     private void showDrawer(boolean withKeyboard) {
         search.setText("");
         show(drawer);
+        slideIn(drawer, 64);
         loadListIcons();
         if (withKeyboard) {
             search.requestFocus();
@@ -368,6 +434,46 @@ public class HomeActivity extends Activity {
         fillSettings();
         settings.scrollTo(0, 0);
         show(settings);
+        slideIn(settings, 64);
+    }
+
+    /**
+     * Animations are short, and only ever run in response to something happening. They also stop
+     * when animations are off in Android itself, which includes battery saver.
+     */
+    private boolean motion() {
+        return prefs.getBoolean("motion", true) && ValueAnimator.areAnimatorsEnabled();
+    }
+
+    private void slideIn(View screen, int fromDp) {
+        screen.animate().cancel();
+        screen.setAlpha(1);
+        screen.setTranslationY(0);
+        if (!motion()) return;
+        screen.setAlpha(0);
+        screen.setTranslationY(dp(fromDp));
+        screen.animate().alpha(1).translationY(0).setStartDelay(0).setDuration(220)
+                .setInterpolator(new DecelerateInterpolator(2)).withLayer();
+    }
+
+    /** Coming back to the home screen: the apps grow into place one after another. */
+    private void popIcons() {
+        if (!motion()) return;
+        int order = 0;
+        for (int i = 0; i < favouritesView.getChildCount(); i++) {
+            View line = favouritesView.getChildAt(i);
+            ViewGroup cells = line instanceof ViewGroup ? (ViewGroup) line : null;
+            int count = cells == null ? 1 : cells.getChildCount();
+            for (int j = 0; j < count; j++) {
+                View cell = cells == null ? line : cells.getChildAt(j);
+                cell.animate().cancel();
+                cell.setAlpha(0);
+                cell.setScaleX(0.8f);
+                cell.setScaleY(0.8f);
+                cell.animate().alpha(1).scaleX(1).scaleY(1).setStartDelay(25 * order++).setDuration(220)
+                        .setInterpolator(new DecelerateInterpolator(2));
+            }
+        }
     }
 
     private boolean drawerOpen() {
@@ -423,55 +529,66 @@ public class HomeActivity extends Activity {
         int soft = !card ? dimColour : onTileColour == Color.BLACK ? 0xFF666666 : 0xFFB0B0B0;
 
         LinearLayout box = column();
-        box.setGravity(centred() ? Gravity.CENTER : Gravity.CENTER_VERTICAL | Gravity.START);
         if (card) {
             GradientDrawable background = new GradientDrawable();
             background.setColor(tileColour);
-            background.setCornerRadius(dp(24));
+            background.setCornerRadius(dp(28));
             box.setBackground(background);
-            box.setPadding(dp(24), dp(24), dp(24), dp(24));
+            box.setPadding(dp(24), dp(26), dp(24), dp(20));
         } else {
-            box.setPadding(0, dp(24), 0, 0);
+            box.setPadding(dp(8), dp(24), dp(8), 0);
         }
 
+        clockView = null;
         if (clockStyle() != CLOCK_HIDDEN) {
-            int hours = choice("hours", 0, HOURS);
-            String[] fonts = {"sans-serif-thin", "sans-serif", "sans-serif"};
-            TextClock clock = new TextClock(this);
-            clock.setFormat12Hour(hours == 2 ? "HH:mm" : "h:mm");
-            clock.setFormat24Hour(hours == 1 ? "h:mm" : "HH:mm");
-            clock.setTextSize(CLOCK_SIZES[choice("clockSize", 1, SIZES)]);
-            clock.setTextColor(strong);
-            clock.setTypeface(Typeface.create(fonts[clockStyle()],
-                    clockStyle() == 2 ? Typeface.BOLD : Typeface.NORMAL));
-            clock.setIncludeFontPadding(false);
-            clock.setMaxLines(1);
-            clock.setOnClickListener(v -> open(new Intent(AlarmClock.ACTION_SHOW_ALARMS)));
-            box.addView(clock, wrap());
+            clockView = new ClockView(this, dp(CLOCK_SIZES[choice("clockSize", 1, SIZES)]),
+                    dp(CLOCK_STROKES[clockStyle()]), strong, centred());
+            clockView.setOnClickListener(v -> open(new Intent(AlarmClock.ACTION_SHOW_ALARMS)));
+            box.addView(clockView, matchWidth());
         }
-        if (showDate) {
-            TextClock date = new TextClock(this);
-            date.setFormat12Hour("EEEE, d MMMM");
-            date.setFormat24Hour("EEEE, d MMMM");
-            styleSmall(date, soft);
-            date.setOnClickListener(v -> open(Intent.makeMainSelectorActivity(
-                    Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)));
-            box.addView(date, wrap());
-        }
-        batteryView = new TextView(this);
-        styleSmall(batteryView, soft);
-        batteryView.setText(battery);
-        batteryView.setVisibility(showBattery ? View.VISIBLE : View.GONE);
-        batteryView.setOnClickListener(v -> open(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)));
-        box.addView(batteryView, wrap());
 
-        if (clockStyle() != CLOCK_HIDDEN || showDate || showBattery) home.addView(box, matchWidth());
+        // Date on the left and battery on the right, under the digits.
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(0, clockView == null ? 0 : dp(16), 0, 0);
+        dateView = null;
+        if (showDate) {
+            dateView = new TextView(this);
+            styleSmall(dateView, soft);
+            dateView.setOnClickListener(v -> open(Intent.makeMainSelectorActivity(
+                    Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)));
+            line.addView(dateView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        } else {
+            line.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+        }
+        batteryText = new TextView(this);
+        batteryIcon = new BatteryView(this, soft, card ? tileColour
+                : theme() == WALLPAPER_THEME ? Color.BLACK : homeColour);
+        if (showBattery) {
+            styleSmall(batteryText, soft);
+            LinearLayout group = new LinearLayout(this);
+            group.setGravity(Gravity.CENTER_VERTICAL);
+            group.addView(batteryText, wrap());
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(27), dp(14));
+            size.setMarginStart(dp(6));
+            group.addView(batteryIcon, size);
+            group.setOnClickListener(v -> open(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)));
+            line.addView(group, wrap());
+        }
+        if (showDate || showBattery) box.addView(line, matchWidth());
+
+        showTime(false);
+        showBattery();
+        if (clockView != null || showDate || showBattery) home.addView(box, matchWidth());
     }
 
     private void styleSmall(TextView view, int colour) {
-        view.setTextSize(16);
+        view.setTextSize(15);
         view.setTextColor(colour);
-        view.setPadding(dp(2), dp(6), dp(2), 0);
+        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setPadding(0, dp(4), 0, dp(4));
     }
 
     private void buildDrawer() {
@@ -490,7 +607,7 @@ public class HomeActivity extends Activity {
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         search.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         search.setOnEditorActionListener((v, action, event) -> {
-            if (!results.isEmpty()) launch(results.get(0));
+            if (!results.isEmpty()) launch(results.get(0), list.getChildAt(0));
             return true;
         });
         search.addTextChangedListener(new TextWatcher() {
@@ -509,7 +626,7 @@ public class HomeActivity extends Activity {
         list.setVerticalScrollBarEnabled(false);
         list.setFocusableInTouchMode(true);
         list.setAdapter(adapter);
-        list.setOnItemClickListener((parent, v, position, id) -> launch(results.get(position)));
+        list.setOnItemClickListener((parent, v, position, id) -> launch(results.get(position), v));
         list.setOnItemLongClickListener((parent, v, position, id) -> {
             showAppMenu(results.get(position));
             return true;
@@ -525,7 +642,15 @@ public class HomeActivity extends Activity {
         // Otherwise Android tints the button bar grey.
         if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || b - t != oldB - oldT) root.post(this::showFavourites);
+        });
         root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int bars = insets.getStableInsetTop() + insets.getStableInsetBottom();
+            if (bars != barsHeight) {
+                barsHeight = bars;
+                root.post(this::showFavourites);
+            }
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets i = insets.getInsets(WindowInsets.Type.systemBars()
                         | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
@@ -570,7 +695,7 @@ public class HomeActivity extends Activity {
         setting("Note", note.isEmpty() ? "None" : note, this::editNote);
 
         heading("Clock");
-        choiceSetting("Clock style", "clockStyle", 0, CLOCK_STYLES);
+        choiceSetting("Clock style", "clockStyle", 1, CLOCK_STYLES);
         if (clockStyle() != CLOCK_HIDDEN) {
             choiceSetting("Clock size", "clockSize", 1, SIZES);
             choiceSetting("Time format", "hours", 0, HOURS);
@@ -582,6 +707,8 @@ public class HomeActivity extends Activity {
         heading("Look");
         choiceSetting("Theme", "theme", 0, THEMES);
         choiceSetting("Text size", "size", 1, SIZES);
+
+        switchSetting("Animations", "motion", true);
 
         heading("App list");
         switchSetting("Icons in the list", "listIcons", false);
@@ -779,6 +906,7 @@ public class HomeActivity extends Activity {
 
     /** First run: fill the home screen with the usual six, where the phone has them. */
     private void addStarterApps() {
+        if (apps.isEmpty()) return; // not loaded yet: saving now would leave the home screen empty for good
         Intent[] wanted = {
                 new Intent(Intent.ACTION_DIAL),
                 Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING).getSelector(),
@@ -964,6 +1092,30 @@ public class HomeActivity extends Activity {
     // ---------------------------------------------------------------- home apps
 
     private void showFavourites() {
+        rowShrink = 0;
+        if (clockView != null) clockView.shrink(0);
+        fillFavourites();
+        if (root.getHeight() == 0) return; // runs again once the screen size is known
+
+        // Short screens: make the rows smaller first, then the clock.
+        int over = homeOverflow();
+        if (over <= 0) return;
+        int rows = Math.max(1, favouritesView.getChildCount());
+        int most = layout() == GRID || layout() == ROW ? Math.max(0, homeIconSize() - dp(44)) : dp(14);
+        rowShrink = Math.min(most, (over + rows - 1) / rows);
+        fillFavourites();
+        over = homeOverflow();
+        if (over > 0 && clockView != null) clockView.shrink(over);
+    }
+
+    private int homeOverflow() {
+        home.measure(View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        home.requestLayout();
+        return home.getMeasuredHeight() - (root.getHeight() - barsHeight);
+    }
+
+    private void fillFavourites() {
         favouritesView.removeAllViews();
         List<App> favourites = visibleFavourites();
         if (favourites.isEmpty()) {
@@ -987,6 +1139,7 @@ public class HomeActivity extends Activity {
         } else {
             for (App app : favourites) {
                 TextView view = row(app.name);
+                view.setPadding(0, dp(10) - rowShrink / 2, 0, dp(10) - rowShrink / 2);
                 makeAppButton(view, app);
                 favouritesView.addView(view, wrap());
             }
@@ -1003,7 +1156,11 @@ public class HomeActivity extends Activity {
         int size = homeIconSize();
         if (app.icon == null) app.icon = drawIcon(app, size);
         image.setImageBitmap(app.icon);
-        cell.addView(image, new LinearLayout.LayoutParams(size, size));
+        if (motion()) {
+            image.setDuplicateParentStateEnabled(true);
+            image.setStateListAnimator(AnimatorInflater.loadStateListAnimator(this, R.animator.press));
+        }
+        cell.addView(image, new LinearLayout.LayoutParams(size - rowShrink, size - rowShrink));
 
         if (layout() == GRID && prefs.getBoolean("names", false)) {
             TextView name = row(app.name);
@@ -1025,7 +1182,7 @@ public class HomeActivity extends Activity {
     }
 
     private void makeAppButton(View view, App app) {
-        view.setOnClickListener(v -> launch(app));
+        view.setOnClickListener(v -> launch(app, v instanceof ViewGroup ? ((ViewGroup) v).getChildAt(0) : v));
         view.setOnLongClickListener(v -> {
             showAppMenu(app);
             return true;
@@ -1190,7 +1347,7 @@ public class HomeActivity extends Activity {
                 App app = find(prefs.getString(x < 0 ? "swipeLeft" : "swipeRight", ""));
                 if (app != null && Math.abs(x) > dp(64)) {
                     swallowTouches = true;
-                    launch(app);
+                    launch(app, null);
                 }
             } else if (y < -dp(32)) {
                 swallowTouches = true;
@@ -1219,13 +1376,16 @@ public class HomeActivity extends Activity {
         return app.component.getPackageName().equals(getPackageName());
     }
 
-    private void launch(App app) {
+    /** Opens an app, growing out of the icon or name that was touched when there is one. */
+    private void launch(App app, View from) {
         if (isLauncher(app)) {
             showSettings();
             return;
         }
         try {
-            launcherApps.startMainActivity(app.component, user, null, null);
+            Bundle options = from == null || !motion() ? null : ActivityOptions.makeClipRevealAnimation(
+                    from, 0, 0, from.getWidth(), from.getHeight()).toBundle();
+            launcherApps.startMainActivity(app.component, user, null, options);
         } catch (RuntimeException e) {
             toast("Can't open " + app.name);
         }
