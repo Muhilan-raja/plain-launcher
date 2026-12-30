@@ -1,0 +1,10 @@
+# Never publish the signing key: anyone who has it can make updates that pretend to be this app.
+*.keystore
+*.jks
+
+# Built files and downloaded tools
+/build/
+/tools/
+/testing/
+*.apk
+*.idsig
