@@ -17,10 +17,14 @@ import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Insets;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
+import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -63,27 +67,60 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** The whole launcher: a home screen, a searchable list of every app, and settings. */
 public class HomeActivity extends Activity {
 
     private static final int MAX_FAVOURITES = 6;
     private static final int GRID_COLUMNS = 3;
+    private static final int HOME_MARGIN = 24;
 
     // Choices offered in settings. The saved value is the position in the list.
-    private static final String[] THEMES = {"Black", "Dark grey", "White", "Wallpaper"};
-    private static final int WHITE_THEME = 2, WALLPAPER_THEME = 3;
+    private static final String[] THEMES = {"Black", "Dark grey", "Light", "Wallpaper"};
+    private static final int LIGHT_THEME = 2, WALLPAPER_THEME = 3;
     private static final String[] LAYOUTS = {"Icon grid", "Icon row", "Text"};
     private static final int GRID = 0, ROW = 1;
-    private static final String[] ICON_STYLES = {"Colour", "Greyscale"};
+    private static final String[] ICON_STYLES = {"Line tiles", "Colour", "Greyscale"};
+    private static final int LINE = 0, GREYSCALE = 2;
+    private static final String[] TILE_COLOURS = {"Dark", "White"};
+    private static final int[] TILE_SIZES = {80, 94, 108};
     private static final String[] SIZES = {"Small", "Medium", "Large"};
     private static final int[] TEXT_SIZES = {20, 25, 30};
     private static final int[] ICON_SIZES = {44, 54, 64};
-    private static final int[] CLOCK_SIZES = {48, 64, 84};
+    private static final int[] CLOCK_SIZES = {56, 76, 96};
     private static final String[] CLOCK_STYLES = {"Thin", "Regular", "Bold", "Hidden"};
     private static final int CLOCK_HIDDEN = 3;
     private static final String[] HOURS = {"Same as phone", "12-hour", "24-hour"};
     private static final String[] ALIGNMENTS = {"Left", "Centre"};
+
+    /** Our own line drawings, and the words in an app's package name that select each one. */
+    private static final Object[][] LINE_ICONS = {
+            {"Phone", R.drawable.line_phone, "dialer|incallui|\\.phone$"},
+            {"Messages", R.drawable.line_messages, "messaging|\\.mms|\\.sms"},
+            {"Camera", R.drawable.line_camera, "camera"},
+            {"Gallery", R.drawable.line_gallery, "gallery|\\.photos"},
+            {"Settings", R.drawable.line_settings, "^com\\.android\\.settings$"},
+            {"Weather", R.drawable.line_weather, "weather"},
+            {"Browser", R.drawable.line_browser, "chrome|chromium|browser|firefox|\\.emmx$|opera"},
+            {"Clock", R.drawable.line_clock, "clock"},
+            {"Calendar", R.drawable.line_calendar, "calendar"},
+            {"Contacts", R.drawable.line_contacts, "contacts"},
+            {"Mail", R.drawable.line_mail, "mail|\\.gm$|outlook"},
+            {"Maps", R.drawable.line_maps, "\\.maps"},
+            {"Music", R.drawable.line_music, "music"},
+            {"Video", R.drawable.line_video, "youtube|video"},
+            {"Files", R.drawable.line_files, "documentsui|filemanager|fileexplorer|myfiles|\\.files"},
+            {"Calculator", R.drawable.line_calculator, "calculator"},
+            {"Store", R.drawable.line_store, "^com\\.android\\.vending$|appstore|samsungapps"},
+            {"Notes", R.drawable.line_notes, "\\.keep$|\\.notes?\\b|notepad"},
+            {"Search", R.drawable.line_search, "searchbox"},
+            {"Launcher settings", R.drawable.line_launcher, "^app\\.plain\\.launcher$"},
+    };
+    private static final String LETTER = "Letter";
+    static {
+        for (Object[] icon : LINE_ICONS) icon[2] = Pattern.compile((String) icon[2]);
+    }
 
     private static class App {
         final LauncherActivityInfo info;
@@ -91,7 +128,8 @@ public class HomeActivity extends Activity {
         final String key;
         final String originalName;
         String name;
-        volatile Bitmap icon;
+        volatile Bitmap icon;      // home screen size
+        volatile Bitmap listIcon;  // app list size
 
         App(LauncherActivityInfo info, String ownPackage) {
             this.info = info;
@@ -111,9 +149,18 @@ public class HomeActivity extends Activity {
     private List<App> apps = new ArrayList<>();
     private final List<App> results = new ArrayList<>();
     private int loadId;
+    private volatile int iconLoadId;
+    private boolean visible;
+    /** Whether this window was created see-through; null until the first build. */
+    private Boolean windowHasWallpaper;
+    /** Apps were installed, updated or removed while we were in the background. */
+    private boolean appsChanged = true;
+    private boolean batteryRegistered;
     private String battery = "";
 
     private int textColour, dimColour, homeColour, panelColour;
+    /** Tiles and the clock card share these. */
+    private int tileColour, onTileColour;
 
     private FrameLayout root;
     private LinearLayout home;
@@ -143,22 +190,49 @@ public class HomeActivity extends Activity {
         setContentView(root);
         applyInsets();
         rebuild();
+        int scroll = getIntent().getIntExtra("settingsScroll", -1);
+        if (state == null && scroll >= 0) { // changing theme restarted us from the settings screen
+            showSettings();
+            settings.post(() -> settings.scrollTo(0, scroll));
+        }
 
         gestures = new GestureDetector(this, new Swipes());
         launcherApps.registerCallback(packageCallback);
-        loadApps();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        visible = true;
+        watchBattery();
+        if (appsChanged) loadApps();
+    }
+
+    /** Only listens while the level is actually on screen. */
+    private void watchBattery() {
+        boolean wanted = visible && prefs.getBoolean("battery", true);
+        if (wanted == batteryRegistered) return;
+        batteryRegistered = wanted;
+        if (wanted) registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        else unregisterReceiver(batteryReceiver);
+    }
+
+    /** Give memory back when Android runs short. Redrawing on every visit would cost more power. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_BACKGROUND) {
+            iconLoadId++;
+            for (App app : apps) app.listIcon = null;
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
-        unregisterReceiver(batteryReceiver);
+        visible = false;
+        watchBattery();
+        root.removeCallbacks(reload);
         if (drawerOpen()) showHome();
     }
 
@@ -187,7 +261,10 @@ public class HomeActivity extends Activity {
             int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
             int scale = Math.max(1, intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
             boolean charging = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-            battery = level * 100 / scale + "%" + (charging ? " charging" : "");
+            String text = level * 100 / scale + "%" + (charging ? " charging" : "");
+            // Android sends this often, mostly for voltage or temperature. Redraw only on real changes.
+            if (text.equals(battery)) return;
+            battery = text;
             batteryView.setText(battery);
         }
     };
@@ -199,31 +276,49 @@ public class HomeActivity extends Activity {
     }
 
     private int theme() { return choice("theme", 0, THEMES); }
-    private int layout() { return choice("layout", GRID, LAYOUTS); }
+    private int layout() { return choice("homeLayout", GRID, LAYOUTS); }
     private int clockStyle() { return choice("clockStyle", 0, CLOCK_STYLES); }
     private int textSize() { return TEXT_SIZES[choice("size", 1, SIZES)]; }
-    private boolean light() { return theme() == WHITE_THEME; }
-    private boolean centred() { return choice("align", 0, ALIGNMENTS) == 1; }
+    private boolean light() { return theme() == LIGHT_THEME; }
+    private boolean centred() { return choice("alignment", 1, ALIGNMENTS) == 1; }
+    private int iconStyle() { return choice("iconLook", LINE, ICON_STYLES); }
 
     // ---------------------------------------------------------------- screens
 
     /** Builds every screen from the saved settings. Called again whenever one changes. */
     @SuppressWarnings("deprecation")
     private void rebuild() {
+        boolean wallpaper = theme() == WALLPAPER_THEME;
+        if (windowHasWallpaper == null) {
+            windowHasWallpaper = wallpaper;
+            if (wallpaper) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
+                getWindow().setFormat(PixelFormat.TRANSLUCENT);
+            }
+        } else if (windowHasWallpaper != wallpaper) {
+            // A window can't change between solid and see-through while showing: old screens would
+            // stay visible behind new ones. recreate() reuses the window, so start afresh instead.
+            startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                    .setClass(this, HomeActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    .putExtra("settingsScroll", settings.getScrollY()));
+            return;
+        }
+
         boolean settingsOpen = settings != null && settings.getVisibility() == View.VISIBLE;
         int scroll = settingsOpen ? settings.getScrollY() : 0;
 
-        boolean wallpaper = theme() == WALLPAPER_THEME;
         textColour = light() ? Color.BLACK : Color.WHITE;
         dimColour = light() ? 0xFF666666 : wallpaper ? 0xFFDDDDDD : 0xFF9A9A9A;
-        int solid = light() ? Color.WHITE : theme() == 1 ? 0xFF1C1C1E : Color.BLACK;
+        int solid = light() ? 0xFFE6E6E6 : theme() == 1 ? 0xFF1C1C1E : Color.BLACK;
+        boolean darkTiles = choice("tileColour", 0, TILE_COLOURS) == 0;
+        tileColour = darkTiles ? 0xFF2C2C2E : Color.WHITE;
+        onTileColour = darkTiles ? Color.WHITE : Color.BLACK;
+        for (App app : apps) app.icon = app.listIcon = null;
         homeColour = wallpaper ? 0x55000000 : solid;
         panelColour = wallpaper ? 0xE6000000 : solid;
 
-        if (wallpaper) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-        // An opaque window is never cleared between frames, so old screens would show through.
-        getWindow().setFormat(wallpaper ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE);
         getWindow().setBackgroundDrawable(new ColorDrawable(wallpaper ? Color.TRANSPARENT : solid));
 
         int bars = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -236,8 +331,9 @@ public class HomeActivity extends Activity {
         buildHome();
         buildDrawer();
         buildSettings();
-        refresh();
         show(settingsOpen ? settings : home);
+        refresh();
+        watchBattery();
         if (settingsOpen) settings.post(() -> settings.scrollTo(0, scroll));
     }
 
@@ -245,7 +341,9 @@ public class HomeActivity extends Activity {
         home.setVisibility(screen == home ? View.VISIBLE : View.INVISIBLE);
         drawer.setVisibility(screen == drawer ? View.VISIBLE : View.GONE);
         settings.setVisibility(screen == settings ? View.VISIBLE : View.GONE);
-        root.setBackgroundColor(screen == home ? homeColour : panelColour);
+        // Solid themes already have this colour as the window background; don't paint it twice.
+        if (theme() == WALLPAPER_THEME) root.setBackgroundColor(screen == home ? homeColour : panelColour);
+        else root.setBackground(null);
     }
 
     private void showHome() {
@@ -253,10 +351,11 @@ public class HomeActivity extends Activity {
         show(home);
     }
 
-    private void showDrawer() {
+    private void showDrawer(boolean withKeyboard) {
         search.setText("");
         show(drawer);
-        if (prefs.getBoolean("keyboard", true)) {
+        loadListIcons();
+        if (withKeyboard) {
             search.requestFocus();
             search.post(() -> keyboard().showSoftInput(search, 0));
         } else {
@@ -277,42 +376,13 @@ public class HomeActivity extends Activity {
 
     private void buildHome() {
         home = column();
-        home.setPadding(dp(32), dp(48), dp(32), dp(40));
+        home.setPadding(dp(HOME_MARGIN), dp(24), dp(HOME_MARGIN), dp(12));
         home.setGravity(centred() ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         home.setOnLongClickListener(v -> {
             showSettings();
             return true;
         });
-
-        if (clockStyle() != CLOCK_HIDDEN) {
-            int hours = choice("hours", 0, HOURS);
-            String[] fonts = {"sans-serif-thin", "sans-serif", "sans-serif"};
-            TextClock clock = new TextClock(this);
-            clock.setFormat12Hour(hours == 2 ? "HH:mm" : "h:mm");
-            clock.setFormat24Hour(hours == 1 ? "h:mm" : "HH:mm");
-            clock.setTextSize(CLOCK_SIZES[choice("clockSize", 1, SIZES)]);
-            clock.setTextColor(textColour);
-            clock.setTypeface(Typeface.create(fonts[clockStyle()],
-                    clockStyle() == 2 ? Typeface.BOLD : Typeface.NORMAL));
-            clock.setIncludeFontPadding(false);
-            clock.setOnClickListener(v -> open(new Intent(AlarmClock.ACTION_SHOW_ALARMS)));
-            home.addView(clock, wrap());
-        }
-        if (prefs.getBoolean("date", true)) {
-            TextClock date = new TextClock(this);
-            date.setFormat12Hour("EEEE, d MMMM");
-            date.setFormat24Hour("EEEE, d MMMM");
-            styleSmall(date);
-            date.setOnClickListener(v -> open(Intent.makeMainSelectorActivity(
-                    Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)));
-            home.addView(date, wrap());
-        }
-        batteryView = new TextView(this);
-        styleSmall(batteryView);
-        batteryView.setText(battery);
-        batteryView.setVisibility(prefs.getBoolean("battery", true) ? View.VISIBLE : View.GONE);
-        batteryView.setOnClickListener(v -> open(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)));
-        home.addView(batteryView, wrap());
+        buildClock();
 
         String note = prefs.getString("note", "");
         if (!note.isEmpty()) {
@@ -326,17 +396,82 @@ public class HomeActivity extends Activity {
             home.addView(noteView, wrap());
         }
 
-        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+        // As in the sketch: the apps sit below the middle, with search near the bottom edge.
+        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 2));
         favouritesView = column();
         favouritesView.setGravity(centred() ? Gravity.CENTER_HORIZONTAL : Gravity.START);
         home.addView(favouritesView, matchWidth());
+        home.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+
+        if (prefs.getBoolean("homeSearch", true)) {
+            TextView searchButton = row("Search");
+            searchButton.setTextSize(18);
+            searchButton.setGravity(Gravity.CENTER);
+            searchButton.setMinHeight(dp(56));
+            searchButton.setOnClickListener(v -> showDrawer(true));
+            home.addView(searchButton, matchWidth());
+        }
         root.addView(home, fill());
     }
 
-    private void styleSmall(TextView view) {
+    /** Clock, date and battery, in one card across the top unless the card is turned off. */
+    private void buildClock() {
+        boolean card = prefs.getBoolean("clockCard", true);
+        boolean showDate = prefs.getBoolean("date", true);
+        boolean showBattery = prefs.getBoolean("battery", true);
+        int strong = card ? onTileColour : textColour;
+        int soft = !card ? dimColour : onTileColour == Color.BLACK ? 0xFF666666 : 0xFFB0B0B0;
+
+        LinearLayout box = column();
+        box.setGravity(centred() ? Gravity.CENTER : Gravity.CENTER_VERTICAL | Gravity.START);
+        if (card) {
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(tileColour);
+            background.setCornerRadius(dp(24));
+            box.setBackground(background);
+            box.setPadding(dp(24), dp(24), dp(24), dp(24));
+        } else {
+            box.setPadding(0, dp(24), 0, 0);
+        }
+
+        if (clockStyle() != CLOCK_HIDDEN) {
+            int hours = choice("hours", 0, HOURS);
+            String[] fonts = {"sans-serif-thin", "sans-serif", "sans-serif"};
+            TextClock clock = new TextClock(this);
+            clock.setFormat12Hour(hours == 2 ? "HH:mm" : "h:mm");
+            clock.setFormat24Hour(hours == 1 ? "h:mm" : "HH:mm");
+            clock.setTextSize(CLOCK_SIZES[choice("clockSize", 1, SIZES)]);
+            clock.setTextColor(strong);
+            clock.setTypeface(Typeface.create(fonts[clockStyle()],
+                    clockStyle() == 2 ? Typeface.BOLD : Typeface.NORMAL));
+            clock.setIncludeFontPadding(false);
+            clock.setMaxLines(1);
+            clock.setOnClickListener(v -> open(new Intent(AlarmClock.ACTION_SHOW_ALARMS)));
+            box.addView(clock, wrap());
+        }
+        if (showDate) {
+            TextClock date = new TextClock(this);
+            date.setFormat12Hour("EEEE, d MMMM");
+            date.setFormat24Hour("EEEE, d MMMM");
+            styleSmall(date, soft);
+            date.setOnClickListener(v -> open(Intent.makeMainSelectorActivity(
+                    Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)));
+            box.addView(date, wrap());
+        }
+        batteryView = new TextView(this);
+        styleSmall(batteryView, soft);
+        batteryView.setText(battery);
+        batteryView.setVisibility(showBattery ? View.VISIBLE : View.GONE);
+        batteryView.setOnClickListener(v -> open(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)));
+        box.addView(batteryView, wrap());
+
+        if (clockStyle() != CLOCK_HIDDEN || showDate || showBattery) home.addView(box, matchWidth());
+    }
+
+    private void styleSmall(TextView view, int colour) {
         view.setTextSize(16);
-        view.setTextColor(dimColour);
-        view.setPadding(dp(2), dp(8), dp(2), 0);
+        view.setTextColor(colour);
+        view.setPadding(dp(2), dp(6), dp(2), 0);
     }
 
     private void buildDrawer() {
@@ -422,13 +557,15 @@ public class HomeActivity extends Activity {
 
         heading("Home screen");
         setting("Home apps", visibleFavourites().size() + " of " + MAX_FAVOURITES, this::chooseHomeApps);
-        choiceSetting("Show apps as", "layout", GRID, LAYOUTS);
+        choiceSetting("Show apps as", "homeLayout", GRID, LAYOUTS);
         if (layout() == GRID) switchSetting("App names under icons", "names", false);
         if (layout() == GRID || layout() == ROW) {
-            choiceSetting("Icon style", "iconStyle", 0, ICON_STYLES);
+            choiceSetting("Icon style", "iconLook", LINE, ICON_STYLES);
             choiceSetting("Icon size", "iconSize", 1, SIZES);
         }
-        choiceSetting("Alignment", "align", 0, ALIGNMENTS);
+        choiceSetting("Tile colour", "tileColour", 0, TILE_COLOURS);
+        switchSetting("Search button", "homeSearch", true);
+        choiceSetting("Alignment", "alignment", 1, ALIGNMENTS);
         String note = prefs.getString("note", "");
         setting("Note", note.isEmpty() ? "None" : note, this::editNote);
 
@@ -438,6 +575,7 @@ public class HomeActivity extends Activity {
             choiceSetting("Clock size", "clockSize", 1, SIZES);
             choiceSetting("Time format", "hours", 0, HOURS);
         }
+        switchSetting("Clock card", "clockCard", true);
         switchSetting("Date", "date", true);
         switchSetting("Battery level", "battery", true);
 
@@ -463,6 +601,7 @@ public class HomeActivity extends Activity {
                 .setPositiveButton("Reset", (d, w) -> {
                     prefs.edit().clear().apply();
                     addStarterApps();
+                    nameAndSort(apps);
                     rebuild();
                 })
                 .setNegativeButton("Cancel", null).show());
@@ -585,21 +724,32 @@ public class HomeActivity extends Activity {
     // ---------------------------------------------------------------- app data
 
     private final LauncherApps.Callback packageCallback = new LauncherApps.Callback() {
-        @Override public void onPackageAdded(String p, UserHandle u) { loadApps(); }
-        @Override public void onPackageRemoved(String p, UserHandle u) { loadApps(); }
-        @Override public void onPackageChanged(String p, UserHandle u) { loadApps(); }
-        @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { loadApps(); }
-        @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { loadApps(); }
+        @Override public void onPackageAdded(String p, UserHandle u) { appsChanged(); }
+        @Override public void onPackageRemoved(String p, UserHandle u) { appsChanged(); }
+        @Override public void onPackageChanged(String p, UserHandle u) { appsChanged(); }
+        @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { appsChanged(); }
+        @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { appsChanged(); }
     };
+
+    private final Runnable reload = this::loadApps;
+
+    /** Updates arrive in bursts, so wait for a pause, and do nothing at all until we're visible. */
+    private void appsChanged() {
+        appsChanged = true;
+        root.removeCallbacks(reload);
+        if (visible) root.postDelayed(reload, 500);
+    }
 
     /** Reading labels is slow on phones with many apps, so do it off the main thread. */
     private void loadApps() {
+        appsChanged = false;
         final int id = ++loadId;
         new Thread(() -> {
             List<App> loaded = new ArrayList<>();
             for (LauncherActivityInfo info : launcherApps.getActivityList(null, user)) {
                 loaded.add(new App(info, getPackageName()));
             }
+            nameAndSort(loaded);
             runOnUiThread(() -> {
                 if (id != loadId || isDestroyed()) return;
                 apps = loaded;
@@ -609,15 +759,22 @@ public class HomeActivity extends Activity {
         }).start();
     }
 
-    /** Re-applies saved names, then redraws every screen's contents. */
-    private void refresh() {
-        for (App app : apps) app.name = prefs.getString("name:" + app.key, app.originalName);
+    private void nameAndSort(List<App> list) {
+        for (App app : list) app.name = prefs.getString("name:" + app.key, app.originalName);
         Collator collator = Collator.getInstance();
-        Collections.sort(apps, (a, b) -> collator.compare(a.name, b.name));
+        Collections.sort(list, (a, b) -> collator.compare(a.name, b.name));
+    }
+
+    /** Redraws whatever is on screen. The other screens are filled in when they open. */
+    private void refresh() {
         showFavourites();
         filter();
-        fillSettings();
-        loadListIcons();
+        refreshSettings();
+        if (drawerOpen()) loadListIcons();
+    }
+
+    private void refreshSettings() {
+        if (settings.getVisibility() == View.VISIBLE) fillSettings();
     }
 
     /** First run: fill the home screen with the usual six, where the phone has them. */
@@ -662,7 +819,7 @@ public class HomeActivity extends Activity {
     private void saveFavourites(List<String> keys) {
         prefs.edit().putString("favourites", TextUtils.join("\n", keys)).apply();
         showFavourites();
-        fillSettings();
+        refreshSettings();
     }
 
     /** Favourites that are installed right now. Others stay saved in case they come back. */
@@ -684,41 +841,124 @@ public class HomeActivity extends Activity {
         if (hide) hidden.add(app.key); else hidden.remove(app.key);
         prefs.edit().putStringSet("hidden", hidden).apply();
         filter();
-        fillSettings();
+        refreshSettings();
     }
 
     // ---------------------------------------------------------------- icons
 
-    /** Kept as small bitmaps: the original icon drawables use several times the memory. */
-    private Bitmap icon(App app) {
-        Bitmap icon = app.icon;
-        if (icon == null) {
-            int size = dp(ICON_SIZES[ICON_SIZES.length - 1]);
-            icon = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-            Drawable drawable = app.info.getIcon(0);
-            if (drawable == null) drawable = getPackageManager().getDefaultActivityIcon();
-            drawable.setBounds(0, 0, size, size);
-            drawable.draw(new Canvas(icon));
-            app.icon = icon;
+    /** Draws an app's icon in the chosen style. Bitmaps use far less memory than icon drawables. */
+    private Bitmap drawIcon(App app, int size) {
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        if (iconStyle() == LINE) {
+            drawTile(app, canvas, size);
+            return bitmap;
         }
-        return icon;
+        Drawable drawable = originalIcon(app);
+        if (iconStyle() == GREYSCALE) {
+            ColorMatrix grey = new ColorMatrix();
+            grey.setSaturation(0);
+            Paint paint = new Paint();
+            paint.setColorFilter(new ColorMatrixColorFilter(grey));
+            canvas.saveLayer(0, 0, size, size, paint);
+        }
+        drawable.setBounds(0, 0, size, size);
+        drawable.draw(canvas);
+        if (iconStyle() == GREYSCALE) canvas.restore();
+        return bitmap;
+    }
+
+    /** A rounded tile holding our line drawing, else the app's own one-colour icon, else a letter. */
+    private void drawTile(App app, Canvas canvas, int size) {
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(tileColour);
+        Path tile = new Path();
+        tile.addRoundRect(0, 0, size, size, size * 0.23f, size * 0.23f, Path.Direction.CW);
+        canvas.drawPath(tile, paint);
+
+        String picked = prefs.getString("icon:" + app.key, "");
+        int line = lineIcon(app, picked);
+        if (line != 0) {
+            drawGlyph(getDrawable(line), canvas, size, 0.7f);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !picked.equals(LETTER)) {
+            Drawable original = originalIcon(app);
+            Drawable single = original instanceof AdaptiveIconDrawable
+                    ? ((AdaptiveIconDrawable) original).getMonochrome() : null;
+            if (single != null) {
+                canvas.clipPath(tile);
+                // These are drawn with a wide empty margin, so enlarge them past the tile.
+                drawGlyph(single, canvas, size, 1.35f);
+                return;
+            }
+        }
+        paint.setColor(onTileColour);
+        paint.setTextSize(size * 0.5f);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        String name = app.name.isEmpty() ? "?" : app.name;
+        String letter = name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.getDefault());
+        canvas.drawText(letter, size / 2f, size / 2f - (paint.ascent() + paint.descent()) / 2, paint);
+    }
+
+    private void drawGlyph(Drawable glyph, Canvas canvas, int size, float scale) {
+        glyph = glyph.mutate();
+        glyph.setTint(onTileColour);
+        int inset = Math.round(size * (1 - scale) / 2);
+        glyph.setBounds(inset, inset, size - inset, size - inset);
+        glyph.draw(canvas);
+    }
+
+    private int lineIcon(App app, String picked) {
+        if (picked.equals(LETTER)) return 0;
+        String className = app.component.getClassName().toLowerCase(Locale.ROOT);
+        // On some phones the dialler is a second icon inside the contacts app.
+        String name = app.component.getPackageName().endsWith("contacts") && className.contains("dial")
+                ? "dialer" : app.component.getPackageName();
+        for (Object[] icon : LINE_ICONS) {
+            boolean match = picked.isEmpty()
+                    ? ((Pattern) icon[2]).matcher(name).find() : icon[0].equals(picked);
+            if (match) return (Integer) icon[1];
+        }
+        return 0;
+    }
+
+    private Drawable originalIcon(App app) {
+        Drawable drawable = app.info.getIcon(0);
+        return drawable != null ? drawable : getPackageManager().getDefaultActivityIcon();
     }
 
     private void loadListIcons() {
+        final int id = ++iconLoadId;
         if (!prefs.getBoolean("listIcons", false)) return;
         List<App> all = new ArrayList<>(apps);
         new Thread(() -> {
-            for (App app : all) icon(app);
-            runOnUiThread(() -> adapter.notifyDataSetChanged());
+            boolean drawn = false;
+            for (App app : all) {
+                if (id != iconLoadId) return;
+                if (app.listIcon != null) continue;
+                Bitmap icon = drawIcon(app, dp(36));
+                drawn = true;
+                if (id == iconLoadId) app.listIcon = icon;
+            }
+            if (drawn) runOnUiThread(() -> adapter.notifyDataSetChanged());
         }).start();
     }
 
-    private void styleIcon(ImageView view) {
-        if (choice("iconStyle", 0, ICON_STYLES) == 1) {
-            ColorMatrix grey = new ColorMatrix();
-            grey.setSaturation(0);
-            view.setColorFilter(new ColorMatrixColorFilter(grey));
-        }
+    private void changeIcon(App app) {
+        String[] names = new String[LINE_ICONS.length + 2];
+        names[0] = "Automatic";
+        names[1] = LETTER;
+        for (int i = 0; i < LINE_ICONS.length; i++) names[i + 2] = (String) LINE_ICONS[i][0];
+        String picked = prefs.getString("icon:" + app.key, "");
+        int current = Math.max(0, Arrays.asList(names).indexOf(picked));
+        dialog("Icon for " + app.name).setSingleChoiceItems(names, current, (d, which) -> {
+            d.dismiss();
+            prefs.edit().putString("icon:" + app.key, which == 0 ? "" : names[which]).apply();
+            app.icon = app.listIcon = null;
+            refresh();
+        }).show();
     }
 
     // ---------------------------------------------------------------- home apps
@@ -756,15 +996,14 @@ public class HomeActivity extends Activity {
     private View iconCell(App app) {
         LinearLayout cell = column();
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(0, dp(12), 0, dp(12));
+        cell.setPadding(0, dp(10), 0, dp(10));
         cell.setContentDescription(app.name);
 
         ImageView image = new ImageView(this);
-        image.setImageBitmap(icon(app));
-        styleIcon(image);
-        int size = ICON_SIZES[choice("iconSize", 1, SIZES)];
-        if (layout() == ROW) size = size * 3 / 4; // six have to fit across the screen
-        cell.addView(image, new LinearLayout.LayoutParams(dp(size), dp(size)));
+        int size = homeIconSize();
+        if (app.icon == null) app.icon = drawIcon(app, size);
+        image.setImageBitmap(app.icon);
+        cell.addView(image, new LinearLayout.LayoutParams(size, size));
 
         if (layout() == GRID && prefs.getBoolean("names", false)) {
             TextView name = row(app.name);
@@ -774,6 +1013,15 @@ public class HomeActivity extends Activity {
         }
         makeAppButton(cell, app);
         return cell;
+    }
+
+    /** In pixels, kept small enough that the icons never touch on narrow screens. */
+    private int homeIconSize() {
+        int choice = choice("iconSize", 1, SIZES);
+        int size = iconStyle() == LINE ? TILE_SIZES[choice] : ICON_SIZES[choice];
+        int columns = layout() == ROW ? MAX_FAVOURITES : GRID_COLUMNS;
+        int cell = (getResources().getDisplayMetrics().widthPixels - dp(2 * HOME_MARGIN)) / columns;
+        return Math.min(dp(size), cell - dp(8));
     }
 
     private void makeAppButton(View view, App app) {
@@ -828,8 +1076,14 @@ public class HomeActivity extends Activity {
             if (name.isEmpty()) edit.remove("name:" + app.key);
             else edit.putString("name:" + app.key, name);
             edit.apply();
+            app.icon = app.listIcon = null; // it may show the first letter
+            nameAndSort(apps);
             refresh();
         }));
+        if (iconStyle() == LINE) {
+            labels.add("Change icon");
+            actions.add(() -> changeIcon(app));
+        }
         if (!isLauncher(app)) {
             boolean isHidden = hidden().contains(app.key);
             labels.add(isHidden ? "Unhide" : "Hide from list");
@@ -885,7 +1139,6 @@ public class HomeActivity extends Activity {
                 line = new LinearLayout(HomeActivity.this);
                 line.setGravity(Gravity.CENTER_VERTICAL);
                 ImageView image = new ImageView(HomeActivity.this);
-                styleIcon(image);
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(36), dp(36));
                 params.setMarginEnd(dp(16));
                 line.addView(image, params);
@@ -893,7 +1146,7 @@ public class HomeActivity extends Activity {
                 image.setVisibility(prefs.getBoolean("listIcons", false) ? View.VISIBLE : View.GONE);
             }
             App app = results.get(i);
-            ((ImageView) line.getChildAt(0)).setImageBitmap(app.icon);
+            ((ImageView) line.getChildAt(0)).setImageBitmap(app.listIcon);
             ((TextView) line.getChildAt(1)).setText(app.name);
             return line;
         }
@@ -941,7 +1194,7 @@ public class HomeActivity extends Activity {
                 }
             } else if (y < -dp(32)) {
                 swallowTouches = true;
-                showDrawer();
+                showDrawer(prefs.getBoolean("keyboard", true));
             } else if (y > dp(32)) {
                 swallowTouches = true;
                 openNotifications();

@@ -27,7 +27,7 @@ New-Item -ItemType Directory "$out\classes", "$out\gen", "$out\dex" | Out-Null
 # Resources and manifest
 Invoke-Step "$buildTools\aapt2.exe" @('compile', '--dir', "$root\res", '-o', "$out\res.zip")
 Invoke-Step "$buildTools\aapt2.exe" @('link', '-I', $androidJar, '--manifest', "$root\AndroidManifest.xml",
-    '--min-sdk-version', '26', '--target-sdk-version', '35', '--version-code', '2', '--version-name', '2.0', '--java', "$out\gen",
+    '--min-sdk-version', '26', '--target-sdk-version', '35', '--version-code', '3', '--version-name', '3.0', '--java', "$out\gen",
     '-o', "$out\unsigned.apk", "$out\res.zip")
 
 # Java -> class files -> Android bytecode
